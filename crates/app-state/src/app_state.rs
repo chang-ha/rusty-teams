@@ -216,6 +216,8 @@ pub struct AppState {
     /// Another loaded org holds the call: one call at a time across orgs, like Teams.
     pub call_elsewhere: bool,
     pub pending_jump: Option<MessageJump>,
+    /// A message link waiting until a sync brings its conversation into the sidebar.
+    pub pending_link: Option<teams_core::MessageLinkTarget>,
     pub cards: CardState,
     pub task_dialog: Option<TaskDialogState>,
     pub bot_apps: HashMap<String, Vec<ChatApp>>,
@@ -492,6 +494,7 @@ impl AppState {
             org_opener: None,
             call_elsewhere: false,
             pending_jump: None,
+            pending_link: None,
             cards: CardState::default(),
             task_dialog: None,
             bot_apps: HashMap::new(),
