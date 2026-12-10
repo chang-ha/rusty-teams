@@ -222,6 +222,8 @@ pub struct AppState {
     pub pending_jump: Option<MessageJump>,
     /// A message link waiting until a sync brings its conversation into the sidebar.
     pub pending_link: Option<crate::call::remote_command::PendingLink>,
+    /// Counts the Teams links opened; an older link still resolving gives way to a newer one.
+    pub link_generation: u64,
     pub cards: CardState,
     pub task_dialog: Option<TaskDialogState>,
     pub bot_apps: HashMap<String, Vec<ChatApp>>,
@@ -501,6 +503,7 @@ impl AppState {
             call_elsewhere: false,
             pending_jump: None,
             pending_link: None,
+            link_generation: 0,
             cards: CardState::default(),
             task_dialog: None,
             bot_apps: HashMap::new(),

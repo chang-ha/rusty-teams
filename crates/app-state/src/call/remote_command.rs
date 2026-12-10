@@ -185,20 +185,29 @@ impl AppState {
     }
 
     /// Opens a Teams link in the app: a message at that message, a chat, channel or team as that
-    /// conversation. A conversation the sidebar does not hold yet waits in `pending_link`; the shell
-    /// retries it on every sidebar update, and a timer drops it after `LINK_WAIT` even when no update
-    /// comes. `false` when the link is not one the app opens; the caller hands it to the browser.
+    /// conversation, a new-chat link as the 1:1 or a new chat draft with its people. A conversation the
+    /// sidebar does not hold yet waits in `pending_link`; the shell retries it on every sidebar
+    /// update, and a timer drops it after `LINK_WAIT` even when no update comes. `false` when the
+    /// link is not one the app opens; the caller hands it to the browser.
+    ///
+    /// The latest Teams link the user opened wins: an older link never navigates, fills the composer
+    /// or raises its notice after a newer one was opened. `link_generation` numbers the links; a
+    /// new-chat link that is still looking up its people checks it before it acts, and a new-chat link
+    /// drops any pending message link.
     pub fn open_teams_link(&mut self, link: &str, cx: &mut Context<Self>) -> bool {
         let Some(target) = teams_core::parse_teams_link(link) else {
             return false;
         };
+        self.link_generation += 1;
         if let TeamsLink::NewChat {
             users,
             topic,
             message,
         } = target
         {
-            self.open_new_chat_link(users, topic, message, cx);
+            self.pending_link = None;
+            let generation = self.link_generation;
+            self.open_new_chat_link(users, topic, message, generation, cx);
             return true;
         }
         let since = Instant::now();

@@ -70,6 +70,7 @@ impl AppState {
         users: Vec<String>,
         topic: Option<String>,
         message: Option<String>,
+        generation: u64,
         cx: &mut Context<Self>,
     ) {
         let addresses: Vec<String> = users
@@ -88,7 +89,7 @@ impl AppState {
                 _ => Vec::new(),
             };
             this.update(cx, |state, cx| {
-                state.finish_new_chat_link(users, found, topic, message, cx)
+                state.finish_new_chat_link(users, found, topic, message, generation, cx)
             })
             .ok();
         })
@@ -101,8 +102,12 @@ impl AppState {
         found: Vec<(String, Option<MemberRecord>)>,
         topic: Option<String>,
         message: Option<String>,
+        generation: u64,
         cx: &mut Context<Self>,
     ) {
+        if generation != self.link_generation {
+            return;
+        }
         let names = crate::people::local_names(self);
         let mut people = Vec::new();
         let mut missing = Vec::new();
@@ -132,6 +137,7 @@ impl AppState {
         self.pending_composer_text = message;
         match new_chat_outcome(&self.sidebar.chats, self.directory.me.as_ref(), people) {
             NewChatOutcome::OpenChat(chat_id) => {
+                self.new_chat_topic = None;
                 let selection = Selection::Chat(chat_id);
                 // `select` stays silent for the chat that is already open; the view still has to
                 // be told, or it never takes the text.
@@ -257,6 +263,7 @@ mod tests {
                     Vec::new(),
                     None,
                     Some("hello".into()),
+                    0,
                     cx,
                 );
             });
@@ -292,6 +299,7 @@ mod tests {
                     Vec::new(),
                     None,
                     Some("hello".into()),
+                    0,
                     cx,
                 );
             });
@@ -301,6 +309,54 @@ mod tests {
             app.update(cx, |state, cx| {
                 state.select(Selection::Chat("19:bob".into()), cx);
                 assert_eq!(state.pending_composer_text, None);
+            })
+        });
+    }
+
+    const NEW_CHAT_LINK: &str = "https://teams.microsoft.com/l/chat/0/0?users=bob";
+    const MESSAGE_LINK: &str = "msteams:/l/message/19%3Aa%40thread.v2/1791368000000";
+
+    #[gpui_kit::test]
+    fn a_new_chat_link_is_opened_and_replaces_a_pending_message_link(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let app = cx.update(|cx| cx.new(|_| AppState::new(store.clone(), Mode::default())));
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                assert!(state.open_teams_link(MESSAGE_LINK, cx));
+                assert!(state.pending_link.is_some());
+                assert!(state.open_teams_link(NEW_CHAT_LINK, cx));
+                assert!(state.pending_link.is_none());
+            })
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_new_chat_link_overtaken_by_a_newer_link_changes_nothing(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let app = cx.update(|cx| cx.new(|_| AppState::new(store.clone(), Mode::default())));
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                state.directory.me = Some(me());
+                state.sidebar.chats =
+                    vec![one_on_one("19:ann", "ann"), one_on_one("19:bob", "bob")];
+                state.select(Selection::Chat("19:ann".into()), cx);
+                let stale = state.link_generation;
+                assert!(state.open_teams_link(MESSAGE_LINK, cx));
+                state.finish_new_chat_link(
+                    vec!["bob".into(), "nobody@contoso.com".into()],
+                    vec![("nobody@contoso.com".into(), None)],
+                    Some("Topic".into()),
+                    Some("hello".into()),
+                    stale,
+                    cx,
+                );
+                assert_eq!(state.selection, Some(Selection::Chat("19:ann".into())));
+                assert_eq!(state.pending_composer_text, None);
+                assert_eq!(state.new_chat_topic, None);
+                assert!(!state.new_chat);
+                assert!(state.notice.is_none());
             })
         });
     }
