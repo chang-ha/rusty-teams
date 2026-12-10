@@ -122,9 +122,8 @@ impl ConversationView {
             .app
             .update(cx, |state, _| state.pending_composer_text.take());
         if let Some(text) = link_text.filter(|_| !conversation_id.is_empty()) {
-            self.composer.update(cx, |composer, cx| {
-                composer.set_plain_text(&text, window, cx)
-            });
+            self.composer
+                .update(cx, |composer, cx| composer.add_link_text(&text, window, cx));
         }
         self.sync_reply_composer(window, cx);
         if self.in_feed() {
@@ -190,10 +189,12 @@ impl ConversationView {
             self.draft
                 .update(cx, |draft, cx| draft.set_group_name(&topic, window, cx));
         }
+        // The composer may still belong to the 1:1 of the chips the draft had before; it follows
+        // the new chips first, or the link's text would be saved as that other chat's draft.
+        self.on_draft_changed(window, cx);
         if let Some(text) = link_text {
-            self.composer.update(cx, |composer, cx| {
-                composer.set_plain_text(&text, window, cx)
-            });
+            self.composer
+                .update(cx, |composer, cx| composer.add_link_text(&text, window, cx));
         }
         self.draft
             .update(cx, |draft, cx| draft.focus_query(window, cx));

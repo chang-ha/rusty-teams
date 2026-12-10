@@ -3,16 +3,19 @@
 use std::sync::Arc;
 
 use gpui_kit::{AppContext as _, Entity, TestAppContext, WindowOptions};
-use store::Store;
+use store::{MemberRecord, Store};
 
 use super::ConversationView;
-use crate::app_state::{AppState, Mode};
+use crate::app_state::{AppState, Mode, Selection};
+
+const JONAS_CHAT: &str = "demo-chat-jonas";
 
 fn link(users: &str, message: &str) -> String {
     format!("https://teams.microsoft.com/l/chat/0/0?users={users}&message={message}")
 }
 
 struct Demo {
+    store: Arc<Store>,
     app: Entity<AppState>,
     view: Entity<ConversationView>,
 }
@@ -45,7 +48,7 @@ fn demo(cx: &mut TestAppContext) -> Demo {
         (app, view)
     });
     cx.run_until_parked();
-    Demo { app, view }
+    Demo { store, app, view }
 }
 
 impl Demo {
@@ -57,6 +60,15 @@ impl Demo {
         cx.run_until_parked();
     }
 
+    fn select(&self, chat_id: &str, cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            self.app.update(cx, |state, cx| {
+                state.select(Selection::Chat(chat_id.into()), cx)
+            })
+        });
+        cx.run_until_parked();
+    }
+
     /// What the composer holds and whether any of it is formatted.
     fn composer(&self, cx: &mut TestAppContext) -> (String, bool) {
         cx.update(|cx| {
@@ -64,6 +76,20 @@ impl Demo {
             let draft = composer.current_draft(cx);
             (draft.text().to_owned(), !draft.marks().is_empty())
         })
+    }
+
+    fn type_into_composer(&self, text: &str, cx: &mut TestAppContext) {
+        let view = self.view.clone();
+        cx.update(|cx| {
+            let window = cx.windows()[0];
+            window
+                .update(cx, |_, window, cx| {
+                    let composer = view.read(cx).composer.clone();
+                    composer.update(cx, |composer, cx| composer.set_text(text, window, cx));
+                })
+                .unwrap();
+        });
+        cx.run_until_parked();
     }
 }
 
@@ -79,6 +105,65 @@ fn link_text_arrives_as_typed_not_as_markdown(cx: &mut TestAppContext) {
     );
     assert_eq!(
         demo.composer(cx),
-        ("[Invoice](https://evil.example) 2*3*4\n- a".to_owned(), false)
+        (
+            "[Invoice](https://evil.example) 2*3*4\n- a".to_owned(),
+            false
+        )
+    );
+}
+
+/// The draft had one person with a 1:1, so its composer belonged to that chat; a link to a person
+/// without a 1:1 leaves that chat's draft alone and puts its text in the new chat.
+#[gpui_kit::test]
+fn link_text_for_a_new_chat_does_not_land_in_the_previous_chips_chat(cx: &mut TestAppContext) {
+    let demo = demo(cx);
+    cx.update(|cx| {
+        demo.app.update(cx, |state, cx| {
+            state.start_group_chat_with(
+                vec![MemberRecord {
+                    user_id: Some(crate::demo::JONAS_ID.into()),
+                    display_name: "Jonas Ortega".into(),
+                }],
+                cx,
+            )
+        })
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|cx| demo.view.read(cx).conversation_id()),
+        Some(JONAS_CHAT.to_owned())
+    );
+    demo.open_link(&link("lea.schneider@example.com", "hi"), cx);
+    assert_eq!(demo.composer(cx), ("hi".to_owned(), false));
+    assert_eq!(cx.update(|cx| demo.view.read(cx).conversation_id()), None);
+    let saved = demo.store.draft(JONAS_CHAT).unwrap();
+    assert!(
+        saved.is_none_or(|record| record.preview != "hi"),
+        "the link's text was saved as the other chat's draft"
+    );
+}
+
+const HELLO_JONAS: &str =
+    "https://teams.microsoft.com/l/chat/0/0?users=jonas.ortega@example.com&message=hello";
+
+#[gpui_kit::test]
+fn link_text_goes_below_a_saved_draft_of_its_chat(cx: &mut TestAppContext) {
+    let demo = demo(cx);
+    demo.select(JONAS_CHAT, cx);
+    demo.type_into_composer("typed before", cx);
+    demo.select("demo-chat-mara", cx);
+    demo.open_link(HELLO_JONAS, cx);
+    assert_eq!(demo.composer(cx).0, "typed before\nhello");
+}
+
+#[gpui_kit::test]
+fn link_text_goes_below_what_the_user_is_typing_in_the_open_chat(cx: &mut TestAppContext) {
+    let demo = demo(cx);
+    demo.select(JONAS_CHAT, cx);
+    demo.type_into_composer("**half** a thought", cx);
+    demo.open_link(HELLO_JONAS, cx);
+    assert_eq!(
+        demo.composer(cx),
+        ("half a thought\nhello".to_owned(), true)
     );
 }

@@ -1052,3 +1052,18 @@ fn links_are_set_replaced_and_removed() {
     let end = draft.insert_link(7, " https://b.test", "https://b.test");
     assert_eq!(end, draft.text().len());
 }
+
+#[test]
+fn plain_text_appended_goes_on_its_own_line_and_keeps_the_draft() {
+    let mut draft = Draft::from_markdown("**bold**\n- item");
+    let before = draft.slice(0..draft.text().len());
+    let end = draft.append_plain("2*3 [a](b)\n# c");
+    assert_eq!(draft.text(), "bold\n• item\n2*3 [a](b)\n# c");
+    assert_eq!(end, draft.text().len());
+    let lines = draft.slice(0..draft.text().len());
+    assert_eq!(lines[..2], before[..]);
+    for line in &lines[2..] {
+        assert_eq!(line.kind, LineKind::Text);
+        assert!(line.marks.is_empty(), "{line:?}");
+    }
+}
