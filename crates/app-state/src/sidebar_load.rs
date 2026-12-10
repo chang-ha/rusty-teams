@@ -185,4 +185,32 @@ mod tests {
         let selection = cx.update(|cx| app.read(cx).selection.clone());
         assert_eq!(selection, Some(Selection::Chat("kept".into())));
     }
+
+    #[gpui_kit::test]
+    fn a_sync_that_removes_the_open_chat_leaves_a_waiting_link_waiting(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        store.upsert_chats(&[chat("kept"), chat("gone")]).unwrap();
+        let app = cx.update(|cx| cx.new(|_| AppState::new(store.clone(), Mode::default())));
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                state.reload_sidebar(cx);
+                state.selection = Some(Selection::Chat("gone".into()));
+                assert!(
+                    state
+                        .open_teams_link("msteams:/l/message/19%3Aa%40thread.v2/1791368000000", cx)
+                );
+            })
+        });
+        let generation = cx.update(|cx| app.read(cx).link_generation);
+        store.remove_chats(&["gone".to_owned()]).unwrap();
+        sidebar_changed(&app, cx);
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let state = app.read(cx);
+            assert_eq!(state.selection, Some(Selection::Chat("kept".into())));
+            assert!(state.pending_link.is_some());
+            assert_eq!(state.link_generation, generation);
+        });
+    }
 }
