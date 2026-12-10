@@ -86,6 +86,26 @@ impl AppState {
             .filter(|user| user.contains('@'))
             .cloned()
             .collect();
+        if self.mode.demo {
+            // The demo has no directory service: its people are looked up by address in the demo data.
+            let names = crate::people::local_names(self);
+            let found = addresses
+                .into_iter()
+                .map(|address| {
+                    let person =
+                        crate::demo::user_id_for_address(&address).map(|user_id| MemberRecord {
+                            display_name: names
+                                .get(user_id)
+                                .cloned()
+                                .unwrap_or_else(|| address.clone()),
+                            user_id: Some(user_id.to_owned()),
+                        });
+                    (address, person)
+                })
+                .collect();
+            self.finish_new_chat_link(users, found, topic, message, generation, cx);
+            return;
+        }
         let engine = self.engine.clone();
         cx.spawn(async move |this, cx| {
             let found = match engine {
@@ -430,5 +450,53 @@ mod tests {
                 Some("Could not find that chat or channel")
             );
         });
+    }
+
+    const DEMO_NEW_CHAT_LINK: &str =
+        "https://teams.microsoft.com/l/chat/0/0?users=jonas.ortega@example.com&message=Hello";
+
+    #[gpui_kit::test]
+    fn the_demo_new_chat_link_opens_the_chat_with_its_colleague(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        crate::demo::seed(&store);
+        let mode = Mode {
+            demo: true,
+            ..Mode::default()
+        };
+        let app = cx.update(|cx| cx.new(|_| AppState::new(store.clone(), mode)));
+        let delivered = Arc::new(Mutex::new(Vec::new()));
+        let seen = delivered.clone();
+        cx.update(|cx| {
+            cx.subscribe(&app, move |app, event: &AppEvent, cx| {
+                if matches!(event, AppEvent::Selection) {
+                    let text = app.update(cx, |state, _| state.pending_composer_text.take());
+                    seen.lock().unwrap().push(text);
+                }
+            })
+            .detach();
+            app.update(cx, |state, cx| {
+                state.directory.me = Some(Person {
+                    user_id: crate::demo::DEMO_USER_ID.into(),
+                    display_name: "Me".into(),
+                });
+                state.sidebar.chats = store.recent_chats(200).unwrap();
+                assert!(state.open_teams_link(DEMO_NEW_CHAT_LINK, cx));
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let state = app.read(cx);
+            assert_eq!(
+                state.selection,
+                Some(Selection::Chat("demo-chat-jonas".into()))
+            );
+            assert!(state.notice.is_none());
+            assert!(state.pending_link.is_none());
+        });
+        assert_eq!(
+            delivered.lock().unwrap().last(),
+            Some(&Some("Hello".to_owned()))
+        );
     }
 }

@@ -397,9 +397,13 @@ fn demo_chats() -> Vec<DemoChat> {
             kind: "oneOnOne",
             title: "Priya Nair",
             members: people(&[(PRIYA_ID, "Priya Nair")]),
-            time: at(0, 10, 47),
+            time: at(0, 10, 50),
             unread: false,
-            preview: Some((PRIYA_ID, "Priya Nair", "Yes, here is the screenshot:")),
+            preview: Some((
+                PRIYA_ID,
+                "Priya Nair",
+                "Links for the review: the chat, the message, a new chat.",
+            )),
             deleted: false,
         },
         DemoChat {
