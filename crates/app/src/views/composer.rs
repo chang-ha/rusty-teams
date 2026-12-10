@@ -1489,16 +1489,26 @@ impl Composer {
     }
 
     /// A link's text: an empty composer takes it as it is; after text the user already has, it goes
-    /// on a line of its own, so nothing typed or saved is lost.
-    pub fn add_link_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// on a line of its own, so nothing typed or saved is lost. `false` while the user edits a sent
+    /// message: the text would become part of that message, so it is left out.
+    pub fn add_link_text(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.editing.is_some() {
+            return false;
+        }
         if self.current_draft(cx).text().trim().is_empty() {
             self.set_plain_text(text, window, cx);
-            return;
+            return true;
         }
         let cursor = self.draft.append_plain(text);
         self.commit(Some(cursor), window, cx);
         self.update_link_preview(cx);
         cx.notify();
+        true
     }
 
     pub fn unsent(&self, cx: &App) -> Option<Outgoing> {

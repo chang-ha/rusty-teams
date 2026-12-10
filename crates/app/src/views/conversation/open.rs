@@ -22,6 +22,9 @@ use std::time::{Duration, Instant};
 use store::MessageRecord;
 use teams_core::{AdaptiveCard, JumpPlan, LinkPreview, WindowDirection, is_notes_chat};
 
+const LINK_TEXT_NOT_ADDED_NOTICE: &str =
+    "The link's text was not added because you are editing a message";
+
 impl ConversationView {
     pub(super) fn open(
         &mut self,
@@ -122,8 +125,7 @@ impl ConversationView {
             .app
             .update(cx, |state, _| state.pending_composer_text.take());
         if let Some(text) = link_text.filter(|_| !conversation_id.is_empty()) {
-            self.composer
-                .update(cx, |composer, cx| composer.add_link_text(&text, window, cx));
+            self.add_link_text(&text, window, cx);
         }
         self.sync_reply_composer(window, cx);
         if self.in_feed() {
@@ -193,12 +195,23 @@ impl ConversationView {
         // the new chips first, or the link's text would be saved as that other chat's draft.
         self.on_draft_changed(window, cx);
         if let Some(text) = link_text {
-            self.composer
-                .update(cx, |composer, cx| composer.add_link_text(&text, window, cx));
+            self.add_link_text(&text, window, cx);
         }
         self.draft
             .update(cx, |draft, cx| draft.focus_query(window, cx));
         cx.notify();
+    }
+    /// A link's text for the composer; while the user edits a sent message it stays out, and the
+    /// user is told.
+    fn add_link_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let added = self
+            .composer
+            .update(cx, |composer, cx| composer.add_link_text(text, window, cx));
+        if !added {
+            self.app.update(cx, |state, cx| {
+                state.raise_notice(LINK_TEXT_NOT_ADDED_NOTICE.to_owned(), None, cx)
+            });
+        }
     }
     pub(super) fn leave_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.draft_active = false;

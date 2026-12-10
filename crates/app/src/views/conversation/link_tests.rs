@@ -167,3 +167,52 @@ fn link_text_goes_below_what_the_user_is_typing_in_the_open_chat(cx: &mut TestAp
         ("half a thought\nhello".to_owned(), true)
     );
 }
+
+#[gpui_kit::test]
+fn link_text_stays_out_of_a_message_being_edited(cx: &mut TestAppContext) {
+    use crate::outgoing::{EditPreview, Outgoing};
+
+    let demo = demo(cx);
+    demo.select(JONAS_CHAT, cx);
+    let view = demo.view.clone();
+    cx.update(|cx| {
+        let window = cx.windows()[0];
+        window
+            .update(cx, |_, window, cx| {
+                let composer = view.read(cx).composer.clone();
+                let edit = Outgoing {
+                    banner: None,
+                    draft: teams_core::Draft::plain("sent text"),
+                    subject: None,
+                    mentions: Vec::new(),
+                    link_preview: None,
+                    reply: None,
+                    edit: Some(EditPreview {
+                        message_id: "m1".into(),
+                        excerpt: "sent text".into(),
+                        scheduled: None,
+                        post: false,
+                    }),
+                    images: Vec::new(),
+                    files: Vec::new(),
+                    importance: Default::default(),
+                };
+                composer.update(cx, |composer, cx| composer.begin_edit(edit, window, cx));
+            })
+            .unwrap();
+    });
+    cx.run_until_parked();
+    demo.open_link(HELLO_JONAS, cx);
+    assert_eq!(demo.composer(cx).0, "sent text");
+    cx.update(|cx| {
+        assert!(demo.view.read(cx).composer.read(cx).is_editing());
+        assert_eq!(
+            demo.app
+                .read(cx)
+                .notice
+                .as_ref()
+                .map(|notice| notice.text.as_str()),
+            Some("The link's text was not added because you are editing a message")
+        );
+    });
+}
