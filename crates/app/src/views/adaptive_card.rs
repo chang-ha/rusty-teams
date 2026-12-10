@@ -1039,7 +1039,11 @@ fn click_handler(
     match &action.kind {
         CardActionKind::OpenUrl(url) => {
             let url = url.clone();
-            Some(Rc::new(move |cx| app_base::open_link::open_url(cx, &url)))
+            Some(Rc::new(move |cx| {
+                if !crate::open_teams_link_in_app(&url, cx) {
+                    app_base::open_link::open_url(cx, &url);
+                }
+            }))
         }
         CardActionKind::Submit(_) | CardActionKind::Execute(_) => {
             let action = action.clone();

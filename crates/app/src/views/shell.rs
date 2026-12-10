@@ -128,6 +128,9 @@ fn copy_link(url: &str, cx: &mut App) {
 }
 
 fn open_link(url: &str, cx: &mut App) {
+    if crate::open_teams_link_in_app(url, cx) {
+        return;
+    }
     if let Some(handle) = cx.try_global::<crate::app_state::AppHandle>() {
         let text = opening_link_text(url);
         let browser = crate::external_browser::load(&handle.0.read(cx).store);
@@ -466,6 +469,7 @@ impl AppShell {
                     } => {
                         if !this.open_message(conversation_id, message_id, cx)
                             && let Some(link) = link
+                            && !crate::open_teams_link_in_app(link, cx)
                         {
                             app_base::open_link::open_url(cx, link);
                         }
