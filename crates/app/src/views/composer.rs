@@ -1281,7 +1281,7 @@ impl Composer {
     }
 
     /// The draft, or the plain input text while a change is still on its way to the draft.
-    fn current_draft(&self, cx: &App) -> Draft {
+    pub(crate) fn current_draft(&self, cx: &App) -> Draft {
         let value = self.input.read(cx).value();
         if self.draft.text() == value.as_ref() {
             self.draft.clone()
@@ -1467,6 +1467,18 @@ impl Composer {
     /// Markdown in `text` arrives formatted.
     pub fn set_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let draft = Draft::from_markdown(text);
+        let content = InputContent::new(draft.text().to_owned());
+        self.load_draft(draft, content, window, cx);
+        self.mention_inputs.clear();
+        self.update_emoji(cx);
+        self.update_mention(cx);
+        self.update_link_preview(cx);
+        cx.notify();
+    }
+
+    /// `text` exactly as given: markdown characters stay characters, as Teams prefills a link's text.
+    pub fn set_plain_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let draft = Draft::plain(text);
         let content = InputContent::new(draft.text().to_owned());
         self.load_draft(draft, content, window, cx);
         self.mention_inputs.clear();

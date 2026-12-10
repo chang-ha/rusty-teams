@@ -122,8 +122,9 @@ impl ConversationView {
             .app
             .update(cx, |state, _| state.pending_composer_text.take());
         if let Some(text) = link_text.filter(|_| !conversation_id.is_empty()) {
-            self.composer
-                .update(cx, |composer, cx| composer.set_text(&text, window, cx));
+            self.composer.update(cx, |composer, cx| {
+                composer.set_plain_text(&text, window, cx)
+            });
         }
         self.sync_reply_composer(window, cx);
         if self.in_feed() {
@@ -190,8 +191,9 @@ impl ConversationView {
                 .update(cx, |draft, cx| draft.set_group_name(&topic, window, cx));
         }
         if let Some(text) = link_text {
-            self.composer
-                .update(cx, |composer, cx| composer.set_text(&text, window, cx));
+            self.composer.update(cx, |composer, cx| {
+                composer.set_plain_text(&text, window, cx)
+            });
         }
         self.draft
             .update(cx, |draft, cx| draft.focus_query(window, cx));
