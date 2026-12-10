@@ -26,7 +26,8 @@ const ECHO_COMMAND: &str = "echo";
 const HOLD_COMMAND: &str = "hold";
 const RESUME_COMMAND: &str = "resume";
 const OPEN_LINK_COMMAND: &str = "open-link ";
-/// How long a message link waits for its conversation to sync before it is dropped.
+/// How long a Teams link waits for its conversation to sync, or a new-chat link for the app to be
+/// ready, before it is dropped.
 const LINK_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 const LINK_UNREADABLE_NOTICE: &str = "This link does not open a Teams message";
 const LINK_NOT_FOUND_NOTICE: &str = "Could not find that message";
@@ -49,7 +50,7 @@ pub enum RemoteCommand {
     Input(String),
     EchoCall,
     Hold(bool),
-    /// A Teams message link to open at that message (`--open-link` of a second process).
+    /// A Teams link to open in the app (`--open-link` of a second process).
     OpenLink(String),
 }
 
@@ -239,7 +240,8 @@ impl AppState {
         true
     }
 
-    /// Jumps to the pending link once its conversation is in the sidebar. A link that waited longer than
+    /// Opens the pending link once its conversation is in the sidebar, a new-chat link once the app is
+    /// ready to look up its people. A link that waited longer than
     /// `LINK_WAIT` is dropped, so a late sync never pulls the user away from what they opened since.
     /// A channel reply that is not in the cache opens at its root post: the post fetch loads root posts
     /// by id, not replies.
@@ -492,7 +494,7 @@ mod tests {
     }
 
     #[test]
-    fn a_link_that_is_not_a_message_link_says_so() {
+    fn an_unreadable_link_says_so() {
         assert_eq!(
             link_failure_notice(None, &orgs(None)),
             LINK_UNREADABLE_NOTICE

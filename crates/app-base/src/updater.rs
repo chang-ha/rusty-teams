@@ -202,7 +202,7 @@ pub fn current_paths() -> Option<UpdatePaths> {
         .map(|exe| UpdatePaths::beside(&exe))
 }
 
-/// `open_link` is a message link still waiting for its chat; the new version opens it.
+/// `open_link` is a Teams link still waiting for its conversation or the app; the new version opens it.
 pub fn install_and_relaunch(paths: &UpdatePaths, open_link: Option<&str>) -> Result<(), String> {
     crate::release_signature::verify_file(&paths.update_exe)?;
     let files = RealFileSystem;
