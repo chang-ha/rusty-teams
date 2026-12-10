@@ -2459,7 +2459,9 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Instant;
 
-    use super::{AppEvent, AppState, Mode, Selection, chat_title, selection_for, selection_title};
+    use super::{
+        AppEvent, AppHandle, AppState, Mode, Selection, chat_title, selection_for, selection_title,
+    };
     use crate::backend::BackendEvent;
     use crate::data::Person;
     use store::Sidebar;
@@ -2746,7 +2748,10 @@ mod tests {
         let app = cx.update(|cx| cx.new(|_| AppState::new(store.clone(), Mode::default())));
         cx.update(|cx| {
             app.update(cx, |state, cx| {
-                state.open_message_link("msteams:/l/message/19%3Aa%40thread.v2/1791368000000", cx);
+                assert!(
+                    state
+                        .open_teams_link("msteams:/l/message/19%3Aa%40thread.v2/1791368000000", cx)
+                );
                 assert!(state.pending_link.is_some());
                 assert_eq!(state.pending_jump, None);
                 state.sidebar.chats.push(chat("19:a@thread.v2", "A", false));
@@ -2774,13 +2779,70 @@ mod tests {
         let app = cx.update(|cx| cx.new(|_| AppState::new(store.clone(), Mode::default())));
         cx.update(|cx| {
             app.update(cx, |state, cx| {
-                state.open_message_link("https://example.com/l/message/19:a@thread.v2/1", cx);
+                state.run_remote_command(
+                    &crate::call::remote_command::RemoteCommand::OpenLink("hello".into()).encode(),
+                    cx,
+                );
                 assert!(state.pending_link.is_none());
                 assert_eq!(
                     notice_text(state),
                     Some("This link does not open a Teams message")
                 );
             })
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_chat_link_waits_for_its_chat_then_opens_it(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let app = cx.update(|cx| cx.new(|_| AppState::new(store.clone(), Mode::default())));
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                assert!(state.open_teams_link(
+                    "https://teams.microsoft.com/l/chat/19%3Ab%40thread.v2/conversations",
+                    cx
+                ));
+                assert!(state.pending_link.is_some());
+                state.sidebar.chats.push(chat("19:b@thread.v2", "B", false));
+                state.open_pending_link(cx);
+                assert!(state.pending_link.is_none());
+                assert_eq!(
+                    state.selection,
+                    Some(Selection::Chat("19:b@thread.v2".into()))
+                );
+                assert_eq!(state.pending_jump, None);
+            })
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_link_that_is_not_a_teams_link_is_left_to_the_browser(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let app = cx.update(|cx| cx.new(|_| AppState::new(store.clone(), Mode::default())));
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                assert!(!state.open_teams_link("https://example.com/l/chat/19:b@thread.v2/x", cx));
+                assert!(state.pending_link.is_none());
+                assert_eq!(notice_text(state), None);
+            })
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_global_helper_opens_teams_links_only(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let app = cx.update(|cx| cx.new(|_| AppState::new(store.clone(), Mode::default())));
+        cx.update(|cx| {
+            cx.set_global(AppHandle(app.clone()));
+            assert!(crate::open_teams_link_in_app(
+                "msteams:/l/chat/19:c@thread.v2/conversations",
+                cx
+            ));
+            assert!(!crate::open_teams_link_in_app("https://example.com", cx));
+            assert!(app.read(cx).pending_link.is_some());
         });
     }
 
@@ -2792,7 +2854,7 @@ mod tests {
         let link = "msteams:/l/message/19%3Aa%40thread.v2/1791368000000";
         cx.update(|cx| {
             app.update(cx, |state, cx| {
-                state.open_message_link(link, cx);
+                assert!(state.open_teams_link(link, cx));
                 assert_eq!(state.pending_link_to_keep(), Some(link));
                 assert_eq!(notice_text(state), None);
                 let pending = state.pending_link.as_mut().unwrap();
@@ -2815,7 +2877,7 @@ mod tests {
         let app = cx.update(|cx| cx.new(|_| AppState::new(store.clone(), Mode::default())));
         cx.update(|cx| {
             app.update(cx, |state, cx| {
-                state.open_message_link("msteams:/l/message/19%3Aa%40thread.v2/1791368000000", cx)
+                state.open_teams_link("msteams:/l/message/19%3Aa%40thread.v2/1791368000000", cx)
             })
         });
         cx.executor()
@@ -2838,10 +2900,10 @@ mod tests {
                 let mut sidebar = sidebar();
                 sidebar.teams[0].channels[0].id = "19:ch@thread.tacv2".into();
                 state.sidebar = sidebar;
-                state.open_message_link(
+                assert!(state.open_teams_link(
                     "https://teams.microsoft.com/l/message/19:ch@thread.tacv2/1791368000555?parentMessageId=1791368000000",
                     cx,
-                );
+                ));
                 assert_eq!(
                     state
                         .pending_jump

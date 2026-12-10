@@ -92,3 +92,4 @@ pub use app_base::{
     single_instance, stickers, support, theme, translation, updater, user_activity, zoom,
 };
 pub use app_ui_kit::render;
+pub use call::remote_command::open_teams_link_in_app;

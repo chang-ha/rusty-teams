@@ -4,7 +4,7 @@ use app_base::orgs::Orgs;
 use calling::{CallCommand, DeviceChoice, MuteCommand, ShareKind};
 use gpui_kit::*;
 use serde_json::json;
-use teams_core::MessageLinkTarget;
+use teams_core::TeamsLink;
 
 use super::join::JoinMode;
 use crate::app_state::AppState;
@@ -30,6 +30,7 @@ const OPEN_LINK_COMMAND: &str = "open-link ";
 const LINK_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 const LINK_UNREADABLE_NOTICE: &str = "This link does not open a Teams message";
 const LINK_NOT_FOUND_NOTICE: &str = "Could not find that message";
+const CONVERSATION_NOT_FOUND_NOTICE: &str = "Could not find that chat or channel";
 const DEFAULT_DEVICE: &str = "default";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,38 +104,52 @@ impl RemoteCommand {
     }
 }
 
-/// A message link waiting for its conversation to sync. `link` is kept as given, so a restart passes
+/// A Teams link waiting for its conversation to sync. `link` is kept as given, so a restart passes
 /// it on unchanged.
 #[derive(Debug, Clone)]
 pub struct PendingLink {
     pub link: String,
-    pub target: MessageLinkTarget,
+    pub target: TeamsLink,
     pub since: Instant,
 }
 
-/// What the user sees when a message link does not open: `None` for a link that is not a Teams
-/// message link, else the target whose conversation never synced. A channel link names its org; when
-/// that is another org of the account, the notice says to switch there.
-fn link_failure_notice(target: Option<&MessageLinkTarget>, orgs: &Orgs) -> String {
+/// What the user sees when a Teams link does not open: `None` for a link the app cannot read, else
+/// the target whose conversation never synced. A channel or team link names its org; when that is
+/// another org of the account, the notice says to switch there.
+fn link_failure_notice(target: Option<&TeamsLink>, orgs: &Orgs) -> String {
     let Some(target) = target else {
         return LINK_UNREADABLE_NOTICE.to_owned();
     };
-    let other_org = target.tenant_id.as_deref().and_then(|tenant_id| {
+    let message = matches!(target, TeamsLink::Message(_));
+    let other_org = target.tenant_id().and_then(|tenant_id| {
         orgs.list
             .iter()
             .find(|org| org.id.eq_ignore_ascii_case(tenant_id) && !orgs.is_active(org))
     });
-    match other_org {
-        Some(org) => format!(
-            "That message is in {name}. Switch to {name} and open the link again",
+    match (other_org, message) {
+        (Some(org), _) => format!(
+            "That {what} is in {name}. Switch to {name} and open the link again",
+            what = if message { "message" } else { "conversation" },
             name = org.name
         ),
-        None => LINK_NOT_FOUND_NOTICE.to_owned(),
+        (None, true) => LINK_NOT_FOUND_NOTICE.to_owned(),
+        (None, false) => CONVERSATION_NOT_FOUND_NOTICE.to_owned(),
     }
 }
 
+/// Opens a Teams link through the app state global; `false` when it is not a link the app opens.
+pub fn open_teams_link_in_app(link: &str, cx: &mut App) -> bool {
+    let Some(handle) = cx.try_global::<crate::app_state::AppHandle>() else {
+        return false;
+    };
+    handle
+        .0
+        .clone()
+        .update(cx, |state, cx| state.open_teams_link(link, cx))
+}
+
 impl AppState {
-    /// Commands a second `teams` process forwards: a message link to open, and the call end-to-end test.
+    /// Commands a second `teams` process forwards: a Teams link to open, and the call end-to-end test.
     pub fn run_remote_command(&mut self, text: &str, cx: &mut Context<Self>) {
         match RemoteCommand::decode(text) {
             Some(RemoteCommand::Join(link)) => {
@@ -157,7 +172,11 @@ impl AppState {
             Some(RemoteCommand::Input(name)) => self.switch_input_for_test(&name),
             Some(RemoteCommand::EchoCall) => self.start_test_call(cx),
             Some(RemoteCommand::Hold(hold)) => self.send_call_command(CallCommand::Hold(hold)),
-            Some(RemoteCommand::OpenLink(link)) => self.open_message_link(&link, cx),
+            Some(RemoteCommand::OpenLink(link)) => {
+                if !self.open_teams_link(&link, cx) {
+                    self.raise_notice(link_failure_notice(None, &self.orgs), None, cx);
+                }
+            }
             Some(RemoteCommand::Stats(path)) => {
                 let _ = std::fs::write(path, self.call_stats().to_string());
             }
@@ -165,14 +184,17 @@ impl AppState {
         }
     }
 
-    /// Opens the chat or channel of a Teams message link at that message. A conversation the sidebar does
-    /// not hold yet waits in `pending_link`; the shell retries it on every sidebar update, and a timer
-    /// drops it after `LINK_WAIT` even when no update comes.
-    pub fn open_message_link(&mut self, link: &str, cx: &mut Context<Self>) {
-        let Some(target) = teams_core::parse_message_link(link) else {
-            self.raise_notice(link_failure_notice(None, &self.orgs), None, cx);
-            return;
+    /// Opens a Teams link in the app: a message at that message, a chat, channel or team as that
+    /// conversation. A conversation the sidebar does not hold yet waits in `pending_link`; the shell
+    /// retries it on every sidebar update, and a timer drops it after `LINK_WAIT` even when no update
+    /// comes. `false` when the link is not one the app opens; the caller hands it to the browser.
+    pub fn open_teams_link(&mut self, link: &str, cx: &mut Context<Self>) -> bool {
+        let Some(target) = teams_core::parse_teams_link(link) else {
+            return false;
         };
+        if matches!(target, TeamsLink::NewChat { .. }) {
+            return false;
+        }
         let since = Instant::now();
         self.pending_link = Some(PendingLink {
             link: link.trim().to_owned(),
@@ -195,6 +217,7 @@ impl AppState {
         })
         .detach();
         self.open_pending_link(cx);
+        true
     }
 
     /// Jumps to the pending link once its conversation is in the sidebar. A link that waited longer than
@@ -209,12 +232,17 @@ impl AppState {
             self.drop_pending_link(cx);
             return;
         }
-        let Some(selection) =
-            crate::app_state::selection_for(&self.sidebar, &pending.target.conversation_id)
-        else {
+        let Some(selection) = crate::app_state::selection_for(
+            &self.sidebar,
+            pending.target.conversation_id().unwrap_or_default(),
+        ) else {
             return;
         };
         let Some(PendingLink { target, .. }) = self.pending_link.take() else {
+            return;
+        };
+        let TeamsLink::Message(target) = target else {
+            self.select(selection, cx);
             return;
         };
         let cached = self
@@ -318,10 +346,11 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use app_base::orgs::{Org, Orgs};
-    use teams_core::MessageLinkTarget;
+    use teams_core::{MessageLinkTarget, TeamsLink};
 
     use super::{
-        LINK_NOT_FOUND_NOTICE, LINK_UNREADABLE_NOTICE, RemoteCommand, link_failure_notice,
+        CONVERSATION_NOT_FOUND_NOTICE, LINK_NOT_FOUND_NOTICE, LINK_UNREADABLE_NOTICE,
+        RemoteCommand, link_failure_notice,
     };
 
     #[test]
@@ -374,13 +403,32 @@ mod tests {
         }
     }
 
-    fn target(tenant_id: Option<&str>) -> MessageLinkTarget {
-        MessageLinkTarget {
+    fn target(tenant_id: Option<&str>) -> TeamsLink {
+        TeamsLink::Message(MessageLinkTarget {
             conversation_id: "19:ch@thread.tacv2".into(),
             message_id: "1791368000000".into(),
             parent_message_id: None,
             tenant_id: tenant_id.map(str::to_owned),
+        })
+    }
+
+    fn channel(tenant_id: Option<&str>) -> TeamsLink {
+        TeamsLink::Conversation {
+            conversation_id: "19:ch@thread.tacv2".into(),
+            tenant_id: tenant_id.map(str::to_owned),
         }
+    }
+
+    #[test]
+    fn a_chat_or_channel_link_names_what_it_could_not_find() {
+        assert_eq!(
+            link_failure_notice(Some(&channel(None)), &orgs(None)),
+            CONVERSATION_NOT_FOUND_NOTICE
+        );
+        assert_eq!(
+            link_failure_notice(Some(&channel(Some(GUEST))), &orgs(None)),
+            "That conversation is in Fabrikam. Switch to Fabrikam and open the link again"
+        );
     }
 
     #[test]
