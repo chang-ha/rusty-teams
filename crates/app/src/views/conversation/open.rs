@@ -118,6 +118,13 @@ impl ConversationView {
         self.composer.update(cx, |composer, cx| {
             composer.set_conversation(&conversation_id, window, cx);
         });
+        let link_text = self
+            .app
+            .update(cx, |state, _| state.pending_composer_text.take());
+        if let Some(text) = link_text.filter(|_| !conversation_id.is_empty()) {
+            self.composer
+                .update(cx, |composer, cx| composer.set_text(&text, window, cx));
+        }
         self.sync_reply_composer(window, cx);
         if self.in_feed() {
             window.focus(&self.focus_handle, cx);
@@ -171,6 +178,20 @@ impl ConversationView {
                 .collect();
             self.draft
                 .update(cx, |draft, cx| draft.set_chips(chips, cx));
+        }
+        let (topic, link_text) = self.app.update(cx, |state, _| {
+            (
+                state.new_chat_topic.take(),
+                state.pending_composer_text.take(),
+            )
+        });
+        if let Some(topic) = topic {
+            self.draft
+                .update(cx, |draft, cx| draft.set_group_name(&topic, window, cx));
+        }
+        if let Some(text) = link_text {
+            self.composer
+                .update(cx, |composer, cx| composer.set_text(&text, window, cx));
         }
         self.draft
             .update(cx, |draft, cx| draft.focus_query(window, cx));

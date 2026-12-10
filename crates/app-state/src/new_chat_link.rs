@@ -1,0 +1,201 @@
+//! `/l/chat/0/0?users=…` links: find the people, then open their 1:1 or a new chat draft.
+
+use std::sync::Arc;
+
+use gpui_kit::Context;
+use store::{ChatRecord, MemberRecord};
+
+use crate::app_state::{AppState, Selection};
+use crate::backend::Engine;
+use crate::data::{Person, existing_one_on_one};
+
+#[derive(Debug, PartialEq)]
+pub enum NewChatOutcome {
+    OpenChat(String),
+    Draft(Vec<MemberRecord>),
+}
+
+pub fn new_chat_outcome(
+    chats: &[ChatRecord],
+    me: Option<&Person>,
+    people: Vec<MemberRecord>,
+) -> NewChatOutcome {
+    if let [person] = people.as_slice()
+        && let Some(user_id) = person.user_id.as_deref()
+        && let Some(chat) = existing_one_on_one(chats, me, user_id)
+    {
+        return NewChatOutcome::OpenChat(chat.id.clone());
+    }
+    NewChatOutcome::Draft(people)
+}
+
+pub fn missing_notice(missing: &[String]) -> String {
+    format!("Could not find {}", missing.join(", "))
+}
+
+/// The directory person whose mail or sign-in name is each address; `None` when nobody has it or
+/// the lookup failed.
+async fn resolve_addresses(
+    engine: Arc<Engine>,
+    addresses: Vec<String>,
+) -> Vec<(String, Option<MemberRecord>)> {
+    let mut found = Vec::with_capacity(addresses.len());
+    for address in addresses {
+        let users = engine.search_people(&address).await.unwrap_or_default();
+        let person = users
+            .into_iter()
+            .find(|user| {
+                !user.id.is_empty()
+                    && teams_core::native::user_has_address(
+                        user.mail.as_deref(),
+                        user.user_principal_name.as_deref(),
+                        &address,
+                    )
+            })
+            .map(|user| MemberRecord {
+                display_name: user.display_name.unwrap_or_else(|| address.clone()),
+                user_id: Some(user.id),
+            });
+        found.push((address, person));
+    }
+    found
+}
+
+impl AppState {
+    /// A `users=` link: an entry with `@` is looked up in the directory, any other entry is a user
+    /// id. Opens the 1:1 with a single known person, else a new chat draft; `message` only fills the
+    /// composer.
+    pub(crate) fn open_new_chat_link(
+        &mut self,
+        users: Vec<String>,
+        topic: Option<String>,
+        message: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let addresses: Vec<String> = users
+            .iter()
+            .filter(|user| user.contains('@'))
+            .cloned()
+            .collect();
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx| {
+            let found = match engine {
+                Some(engine) if !addresses.is_empty() => {
+                    app_base::runtime::spawn(resolve_addresses(engine, addresses))
+                        .await
+                        .unwrap_or_default()
+                }
+                _ => Vec::new(),
+            };
+            this.update(cx, |state, cx| {
+                state.finish_new_chat_link(users, found, topic, message, cx)
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn finish_new_chat_link(
+        &mut self,
+        users: Vec<String>,
+        found: Vec<(String, Option<MemberRecord>)>,
+        topic: Option<String>,
+        message: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let names = crate::people::local_names(self);
+        let mut people = Vec::new();
+        let mut missing = Vec::new();
+        for entry in users {
+            let person = if entry.contains('@') {
+                found
+                    .iter()
+                    .find(|(address, _)| *address == entry)
+                    .and_then(|(_, person)| person.clone())
+            } else {
+                Some(MemberRecord {
+                    display_name: names.get(&entry).cloned().unwrap_or_else(|| entry.clone()),
+                    user_id: Some(entry.clone()),
+                })
+            };
+            match person {
+                Some(person) => people.push(person),
+                None => missing.push(entry),
+            }
+        }
+        if !missing.is_empty() {
+            self.raise_notice(missing_notice(&missing), None, cx);
+        }
+        if people.is_empty() {
+            return;
+        }
+        self.pending_composer_text = message;
+        match new_chat_outcome(&self.sidebar.chats, self.directory.me.as_ref(), people) {
+            NewChatOutcome::OpenChat(chat_id) => self.select(Selection::Chat(chat_id), cx),
+            NewChatOutcome::Draft(people) => {
+                self.new_chat_topic = topic;
+                self.start_group_chat_with(people, cx);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn me() -> Person {
+        Person {
+            user_id: "me".into(),
+            display_name: "Me".into(),
+        }
+    }
+
+    fn member(id: &str, name: &str) -> MemberRecord {
+        MemberRecord {
+            user_id: Some(id.into()),
+            display_name: name.into(),
+        }
+    }
+
+    fn one_on_one(id: &str, with: &str) -> ChatRecord {
+        ChatRecord {
+            id: id.into(),
+            kind: "oneOnOne".into(),
+            members: vec![member("me", "Me"), member(with, "Ann")],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn one_person_with_a_chat_opens_that_chat() {
+        let chats = [one_on_one("19:ann", "ann")];
+        assert_eq!(
+            new_chat_outcome(&chats, Some(&me()), vec![member("ann", "Ann")]),
+            NewChatOutcome::OpenChat("19:ann".into())
+        );
+    }
+
+    #[test]
+    fn a_new_person_or_a_group_opens_a_draft() {
+        let chats = [one_on_one("19:ann", "ann")];
+        let bob = vec![member("bob", "Bob")];
+        assert_eq!(
+            new_chat_outcome(&chats, Some(&me()), bob.clone()),
+            NewChatOutcome::Draft(bob)
+        );
+        let group = vec![member("ann", "Ann"), member("bob", "Bob")];
+        assert_eq!(
+            new_chat_outcome(&chats, Some(&me()), group.clone()),
+            NewChatOutcome::Draft(group)
+        );
+    }
+
+    #[test]
+    fn the_notice_lists_who_was_not_found() {
+        assert_eq!(
+            missing_notice(&["ann@contoso.com".into(), "bob@contoso.com".into()]),
+            "Could not find ann@contoso.com, bob@contoso.com"
+        );
+    }
+}

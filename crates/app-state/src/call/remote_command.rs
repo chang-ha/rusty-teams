@@ -192,8 +192,14 @@ impl AppState {
         let Some(target) = teams_core::parse_teams_link(link) else {
             return false;
         };
-        if matches!(target, TeamsLink::NewChat { .. }) {
-            return false;
+        if let TeamsLink::NewChat {
+            users,
+            topic,
+            message,
+        } = target
+        {
+            self.open_new_chat_link(users, topic, message, cx);
+            return true;
         }
         let since = Instant::now();
         self.pending_link = Some(PendingLink {

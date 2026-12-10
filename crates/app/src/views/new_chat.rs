@@ -330,6 +330,13 @@ impl NewChatDraft {
         self.name.read(cx).value().trim().to_owned()
     }
 
+    pub fn set_group_name(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.name
+            .update(cx, |input, cx| input.set_value(name, window, cx));
+        cx.emit(NewChatEvent::Changed);
+        cx.notify();
+    }
+
     pub fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.chips.clear();
         self.query

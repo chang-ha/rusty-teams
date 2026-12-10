@@ -190,6 +190,10 @@ pub struct AppState {
     pub(crate) pictures_in_flight: HashSet<String>,
     /// A resend of the outbox runs: a second Engine or PersonalSession event would send its rows again.
     pub(crate) outbox_resending: bool,
+    /// Text a link asked for in the composer of the chat it opens (`message=`); taken by the view.
+    pub pending_composer_text: Option<String>,
+    /// Group name a new-chat link asked for (`topicName=`); taken by the new chat draft.
+    pub new_chat_topic: Option<String>,
     pub connection: ConnectionState,
     pub browser_sign_in: BrowserSignInState,
     pub sign_in_host: Option<String>,
@@ -471,6 +475,8 @@ impl AppState {
             new_chat_people: Vec::new(),
             pictures_in_flight: HashSet::new(),
             outbox_resending: false,
+            pending_composer_text: None,
+            new_chat_topic: None,
             connection: if mode.demo {
                 ConnectionState::Online
             } else {
