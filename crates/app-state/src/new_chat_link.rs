@@ -70,6 +70,17 @@ impl AppState {
                 && (self.last_sync.is_some() || !self.sidebar.chats.is_empty()))
     }
 
+    /// Whether this start can ever look up a new-chat link's people. The work path does once it is
+    /// signed in; personal Teams Free, a start that has no account yet and a personal account the
+    /// work path refused never get the directory.
+    pub(crate) fn can_find_people(&self) -> bool {
+        self.mode.demo
+            || (self.mode.context == app_base::account_context::TeamsContext::Work
+                && self.personal_session.is_none()
+                && !self.mode.needs_email_prompt
+                && self.connection != crate::backend::ConnectionState::UnsupportedAccount)
+    }
+
     /// A `users=` link: an entry with `@` is looked up in the directory, any other entry is a user
     /// id. Opens the 1:1 with a single known person, else a new chat draft; `message` only fills the
     /// composer.
@@ -448,7 +459,7 @@ mod tests {
             assert!(state.pending_link.is_none());
             assert_eq!(
                 state.notice.as_ref().map(|notice| notice.text.as_str()),
-                Some("Could not find that chat or channel")
+                Some("Could not open that new chat link")
             );
         });
     }
@@ -524,6 +535,31 @@ mod tests {
                 assert_eq!(state.pending_composer_text, None);
             })
         });
+    }
+
+    #[gpui_kit::test]
+    fn a_new_chat_link_goes_to_the_browser_where_nobody_can_be_looked_up(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let personal = Mode {
+            context: app_base::account_context::TeamsContext::Personal,
+            ..Mode::default()
+        };
+        let no_account = Mode {
+            needs_email_prompt: true,
+            ..Mode::default()
+        };
+        for mode in [personal, no_account] {
+            let store = Arc::new(Store::open_in_memory().unwrap());
+            let app = cx.update(|cx| cx.new(|_| AppState::new(store.clone(), mode)));
+            cx.update(|cx| {
+                app.update(cx, |state, cx| {
+                    assert!(!state.open_teams_link(NEW_CHAT_LINK, cx), "{mode:?}");
+                    assert!(state.pending_link.is_none());
+                    // Links to a chat or a message still open in the app.
+                    assert!(state.open_teams_link(MESSAGE_LINK, cx));
+                })
+            });
+        }
     }
 
     const DEMO_NEW_CHAT_LINK: &str =

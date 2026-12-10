@@ -31,6 +31,7 @@ const LINK_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 const LINK_UNREADABLE_NOTICE: &str = "This link does not open a Teams message";
 const LINK_NOT_FOUND_NOTICE: &str = "Could not find that message";
 const CONVERSATION_NOT_FOUND_NOTICE: &str = "Could not find that chat or channel";
+const NEW_CHAT_LINK_FAILED_NOTICE: &str = "Could not open that new chat link";
 const DEFAULT_DEVICE: &str = "default";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -122,6 +123,9 @@ fn link_failure_notice(target: Option<&TeamsLink>, orgs: &Orgs) -> String {
     let Some(target) = target else {
         return LINK_UNREADABLE_NOTICE.to_owned();
     };
+    if let TeamsLink::NewChat { .. } = target {
+        return NEW_CHAT_LINK_FAILED_NOTICE.to_owned();
+    }
     let message = matches!(target, TeamsLink::Message(_));
     let other_org = target.tenant_id().and_then(|tenant_id| {
         orgs.list
@@ -190,7 +194,8 @@ impl AppState {
     /// conversation, a new-chat link as the 1:1 or a new chat draft with its people. A conversation the
     /// sidebar does not hold yet waits in `pending_link`; the shell retries it on every sidebar
     /// update, and a timer drops it after `LINK_WAIT` even when no update comes. `false` when the
-    /// link is not one the app opens; the caller hands it to the browser.
+    /// link is not one the app opens, or a new-chat link on an account that cannot look people up
+    /// (see `can_find_people`); the caller hands it to the browser.
     ///
     /// The latest Teams link the user opened wins: an older link never navigates, fills the composer
     /// or raises its notice after a newer one was opened. `link_generation` numbers the links; a
@@ -202,6 +207,11 @@ impl AppState {
         let Some(target) = teams_core::parse_teams_link(link) else {
             return false;
         };
+        if matches!(target, TeamsLink::NewChat { .. }) && !self.can_find_people() {
+            // Nobody here can look its people up: the browser opens it, as before links opened in
+            // the app.
+            return false;
+        }
         self.link_generation += 1;
         let since = Instant::now();
         self.pending_link = Some(PendingLink {
@@ -465,6 +475,19 @@ mod tests {
         assert_eq!(
             link_failure_notice(Some(&channel(Some(GUEST))), &orgs(None)),
             "That conversation is in Fabrikam. Switch to Fabrikam and open the link again"
+        );
+    }
+
+    #[test]
+    fn a_new_chat_link_that_did_not_open_says_so() {
+        let new_chat = TeamsLink::NewChat {
+            users: vec!["ann@contoso.com".into()],
+            topic: None,
+            message: None,
+        };
+        assert_eq!(
+            link_failure_notice(Some(&new_chat), &orgs(None)),
+            "Could not open that new chat link"
         );
     }
 
