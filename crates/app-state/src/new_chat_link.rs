@@ -62,6 +62,14 @@ async fn resolve_addresses(
 }
 
 impl AppState {
+    /// A new-chat link can look up its people and find an existing 1:1 once the engine is there and
+    /// the chat list is loaded (the same facts the start screen waits for).
+    pub(crate) fn link_ready(&self) -> bool {
+        self.mode.demo
+            || (self.engine.is_some()
+                && (self.last_sync.is_some() || !self.sidebar.chats.is_empty()))
+    }
+
     /// A `users=` link: an entry with `@` is looked up in the directory, any other entry is a user
     /// id. Opens the 1:1 with a single known person, else a new chat draft; `message` only fills the
     /// composer.
@@ -176,6 +184,7 @@ mod tests {
 
     use super::*;
     use crate::app_state::Mode;
+    use teams_core::TeamsLink;
 
     fn me() -> Person {
         Person {
@@ -317,7 +326,7 @@ mod tests {
     const MESSAGE_LINK: &str = "msteams:/l/message/19%3Aa%40thread.v2/1791368000000";
 
     #[gpui_kit::test]
-    fn a_new_chat_link_is_opened_and_replaces_a_pending_message_link(cx: &mut TestAppContext) {
+    fn a_new_chat_link_is_accepted_and_replaces_a_pending_message_link(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let store = Arc::new(Store::open_in_memory().unwrap());
         let app = cx.update(|cx| cx.new(|_| AppState::new(store.clone(), Mode::default())));
@@ -326,7 +335,8 @@ mod tests {
                 assert!(state.open_teams_link(MESSAGE_LINK, cx));
                 assert!(state.pending_link.is_some());
                 assert!(state.open_teams_link(NEW_CHAT_LINK, cx));
-                assert!(state.pending_link.is_none());
+                let pending = state.pending_link.as_ref().unwrap();
+                assert!(matches!(pending.target, TeamsLink::NewChat { .. }));
             })
         });
     }
@@ -358,6 +368,67 @@ mod tests {
                 assert!(!state.new_chat);
                 assert!(state.notice.is_none());
             })
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_new_chat_link_waits_until_the_app_is_ready(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let app = cx.update(|cx| cx.new(|_| AppState::new(store.clone(), Mode::default())));
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                assert!(state.open_teams_link(NEW_CHAT_LINK, cx));
+                assert!(state.pending_link.is_some());
+                assert!(state.notice.is_none());
+                assert_eq!(state.pending_link_to_keep(), Some(NEW_CHAT_LINK));
+                // Still not ready: another sidebar update leaves it waiting.
+                state.open_pending_link(cx);
+                assert!(state.pending_link.is_some());
+            })
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_waiting_new_chat_link_resolves_once_ready(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let app = cx.update(|cx| cx.new(|_| AppState::new(store.clone(), Mode::default())));
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                state.directory.me = Some(me());
+                assert!(state.open_teams_link(NEW_CHAT_LINK, cx));
+                assert!(state.pending_link.is_some());
+                state.sidebar.chats = vec![one_on_one("19:bob", "bob")];
+                state.mode.demo = true;
+                state.open_pending_link(cx);
+                assert!(state.pending_link.is_none());
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let state = app.read(cx);
+            assert_eq!(state.selection, Some(Selection::Chat("19:bob".into())));
+            assert!(state.notice.is_none());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_new_chat_link_that_never_gets_ready_is_dropped_with_a_notice(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let app = cx.update(|cx| cx.new(|_| AppState::new(store.clone(), Mode::default())));
+        cx.update(|cx| app.update(cx, |state, cx| state.open_teams_link(NEW_CHAT_LINK, cx)));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(61));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let state = app.read(cx);
+            assert!(state.pending_link.is_none());
+            assert_eq!(
+                state.notice.as_ref().map(|notice| notice.text.as_str()),
+                Some("Could not find that chat or channel")
+            );
         });
     }
 }

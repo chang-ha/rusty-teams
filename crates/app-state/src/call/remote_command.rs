@@ -111,6 +111,8 @@ pub struct PendingLink {
     pub link: String,
     pub target: TeamsLink,
     pub since: Instant,
+    /// `link_generation` when the link was opened; a newer link makes it stale.
+    pub generation: u64,
 }
 
 /// What the user sees when a Teams link does not open: `None` for a link the app cannot read, else
@@ -192,29 +194,21 @@ impl AppState {
     ///
     /// The latest Teams link the user opened wins: an older link never navigates, fills the composer
     /// or raises its notice after a newer one was opened. `link_generation` numbers the links; a
-    /// new-chat link that is still looking up its people checks it before it acts, and a new-chat link
-    /// drops any pending message link.
+    /// link that is still looking up its people checks it before it acts. Every link waits in
+    /// `pending_link`, replacing an older one: a message or conversation link until its conversation
+    /// is in the sidebar, a new-chat link until the app is ready (see `link_ready`) to find its people
+    /// and its 1:1.
     pub fn open_teams_link(&mut self, link: &str, cx: &mut Context<Self>) -> bool {
         let Some(target) = teams_core::parse_teams_link(link) else {
             return false;
         };
         self.link_generation += 1;
-        if let TeamsLink::NewChat {
-            users,
-            topic,
-            message,
-        } = target
-        {
-            self.pending_link = None;
-            let generation = self.link_generation;
-            self.open_new_chat_link(users, topic, message, generation, cx);
-            return true;
-        }
         let since = Instant::now();
         self.pending_link = Some(PendingLink {
             link: link.trim().to_owned(),
             target,
             since,
+            generation: self.link_generation,
         });
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(LINK_WAIT).await;
@@ -245,6 +239,27 @@ impl AppState {
         };
         if pending.since.elapsed() >= LINK_WAIT {
             self.drop_pending_link(cx);
+            return;
+        }
+        if let TeamsLink::NewChat { .. } = &pending.target {
+            // Looks its people up, so it waits for the engine and the chat list.
+            if !self.link_ready() {
+                return;
+            }
+            let Some(PendingLink {
+                target:
+                    TeamsLink::NewChat {
+                        users,
+                        topic,
+                        message,
+                    },
+                generation,
+                ..
+            }) = self.pending_link.take()
+            else {
+                return;
+            };
+            self.open_new_chat_link(users, topic, message, generation, cx);
             return;
         }
         let Some(selection) = crate::app_state::selection_for(
