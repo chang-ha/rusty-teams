@@ -213,12 +213,12 @@ impl AppState {
             return false;
         }
         self.link_generation += 1;
-        let since = Instant::now();
+        let generation = self.link_generation;
         self.pending_link = Some(PendingLink {
             link: link.trim().to_owned(),
             target,
-            since,
-            generation: self.link_generation,
+            since: Instant::now(),
+            generation,
         });
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(LINK_WAIT).await;
@@ -227,7 +227,7 @@ impl AppState {
                 if state
                     .pending_link
                     .as_ref()
-                    .is_some_and(|pending| pending.since == since)
+                    .is_some_and(|pending| pending.generation == generation)
                 {
                     state.drop_pending_link(cx);
                 }

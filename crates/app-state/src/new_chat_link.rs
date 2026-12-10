@@ -722,6 +722,31 @@ mod tests {
         assert_eq!(*selections.lock().unwrap(), 0);
     }
 
+    #[gpui_kit::test]
+    fn the_timer_of_an_older_link_leaves_a_newer_one_waiting(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let app = cx.update(|cx| cx.new(|_| AppState::new(store.clone(), Mode::default())));
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                assert!(state.open_teams_link(MESSAGE_LINK, cx));
+                // A newer link that started at the same instant, without a timer of its own yet.
+                let mut newer = state.pending_link.clone().unwrap();
+                state.link_generation += 1;
+                newer.generation = state.link_generation;
+                state.pending_link = Some(newer);
+            })
+        });
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(61));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let state = app.read(cx);
+            assert!(state.pending_link.is_some());
+            assert!(state.notice.is_none());
+        });
+    }
+
     fn link_state(cx: &mut TestAppContext) -> gpui_kit::Entity<AppState> {
         cx.update(gpui_kit::init);
         let store = Arc::new(Store::open_in_memory().unwrap());
