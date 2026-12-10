@@ -909,6 +909,24 @@ impl AppState {
         .detach();
     }
 
+    /// What a new-chat link's lookups found, kept for the next link and the avatars of those people.
+    pub(crate) fn remember_addresses(
+        &mut self,
+        found: &[(String, Option<AddressPerson>)],
+        cx: &mut Context<Self>,
+    ) {
+        let ids = found
+            .iter()
+            .map(|(address, person)| {
+                (
+                    address.clone(),
+                    person.as_ref().map(|person| person.user_id.clone()),
+                )
+            })
+            .collect();
+        self.apply_address_ids(ids, cx);
+    }
+
     /// Stores what the lookups found; an address with no user id is asked for again later.
     fn apply_address_ids(&mut self, found: Vec<(String, Option<String>)>, cx: &mut Context<Self>) {
         let mut user_ids = Vec::new();
@@ -3064,17 +3082,36 @@ mod tests {
 const ADDRESS_LOOKUP_GROUP: usize = 8;
 
 /// The user id of whoever has each address in the directory; `None` when nobody has it or the
-/// lookup failed. Only a person whose mail or sign-in name is the address counts.
+/// lookup failed.
 async fn lookup_addresses(
     engine: Arc<Engine>,
     addresses: Vec<String>,
 ) -> Vec<(String, Option<String>)> {
+    find_addresses(engine, addresses)
+        .await
+        .into_iter()
+        .map(|(address, person)| (address, person.map(|person| person.user_id)))
+        .collect()
+}
+
+/// Someone the directory has with an address.
+pub(crate) struct AddressPerson {
+    pub user_id: String,
+    pub display_name: Option<String>,
+}
+
+/// Whoever has each address in the directory, all looked up at once; `None` when nobody has it or
+/// the lookup failed. Only a person whose mail or sign-in name is the address counts.
+pub(crate) async fn find_addresses(
+    engine: Arc<Engine>,
+    addresses: Vec<String>,
+) -> Vec<(String, Option<AddressPerson>)> {
     let mut lookups = tokio::task::JoinSet::new();
     for address in addresses.clone() {
         let engine = engine.clone();
         lookups.spawn(async move {
             let users = engine.search_people(&address).await.unwrap_or_default();
-            let user_id = users
+            let person = users
                 .into_iter()
                 .find(|user| {
                     !user.id.is_empty()
@@ -3084,8 +3121,11 @@ async fn lookup_addresses(
                             &address,
                         )
                 })
-                .map(|user| user.id);
-            (address, user_id)
+                .map(|user| AddressPerson {
+                    user_id: user.id,
+                    display_name: user.display_name,
+                });
+            (address, person)
         });
     }
     let mut found = Vec::new();

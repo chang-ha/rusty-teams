@@ -1,13 +1,15 @@
 //! `/l/chat/0/0?users=…` links: find the people, then open their 1:1 or a new chat draft.
 
-use std::sync::Arc;
+use std::collections::HashSet;
 
 use gpui_kit::Context;
 use store::{ChatRecord, MemberRecord};
 
 use crate::app_state::{AppEvent, AppState, Selection};
-use crate::backend::Engine;
 use crate::data::{Person, existing_one_on_one};
+
+/// People a link adds at most; the rest of a longer `users=` list is left out.
+const LINK_PEOPLE_LIMIT: usize = 250;
 
 #[derive(Debug, PartialEq)]
 pub enum NewChatOutcome {
@@ -15,12 +17,16 @@ pub enum NewChatOutcome {
     Draft(Vec<MemberRecord>),
 }
 
+/// A link that named one person opens their 1:1 when there is one; any other link opens a draft,
+/// even when only one of the people it named was found.
 pub fn new_chat_outcome(
     chats: &[ChatRecord],
     me: Option<&Person>,
     people: Vec<MemberRecord>,
+    named: usize,
 ) -> NewChatOutcome {
-    if let [person] = people.as_slice()
+    if named == 1
+        && let [person] = people.as_slice()
         && let Some(user_id) = person.user_id.as_deref()
         && let Some(chat) = existing_one_on_one(chats, me, user_id)
     {
@@ -29,36 +35,102 @@ pub fn new_chat_outcome(
     NewChatOutcome::Draft(people)
 }
 
-pub fn missing_notice(missing: &[String]) -> String {
-    format!("Could not find {}", missing.join(", "))
+/// What a link's people come to: who was not found, and whether the list was too long.
+pub fn link_notice(missing: &[String], capped: bool) -> Option<String> {
+    let capped = capped.then(|| format!("Only the first {LINK_PEOPLE_LIMIT} people were added"));
+    match (missing.is_empty(), capped) {
+        (true, capped) => capped,
+        (false, None) => Some(format!("Could not find {}", missing.join(", "))),
+        (false, Some(capped)) => Some(format!("Could not find {}. {capped}", missing.join(", "))),
+    }
 }
 
-/// The directory person whose mail or sign-in name is each address; `None` when nobody has it or
-/// the lookup failed.
-async fn resolve_addresses(
-    engine: Arc<Engine>,
-    addresses: Vec<String>,
-) -> Vec<(String, Option<MemberRecord>)> {
-    let mut found = Vec::with_capacity(addresses.len());
-    for address in addresses {
-        let users = engine.search_people(&address).await.unwrap_or_default();
-        let person = users
-            .into_iter()
-            .find(|user| {
-                !user.id.is_empty()
-                    && teams_core::native::user_has_address(
-                        user.mail.as_deref(),
-                        user.user_principal_name.as_deref(),
-                        &address,
-                    )
-            })
-            .map(|user| MemberRecord {
-                display_name: user.display_name.unwrap_or_else(|| address.clone()),
-                user_id: Some(user.id),
-            });
-        found.push((address, person));
+#[derive(Debug, Clone, PartialEq)]
+enum LinkEntry {
+    /// Lowercase, as the directory cache keys it.
+    Address(String),
+    UserId(String),
+}
+
+#[derive(Debug, Default, PartialEq)]
+struct LinkPeople {
+    entries: Vec<LinkEntry>,
+    /// Entries that are neither a mail address nor a Teams user id.
+    unreadable: Vec<String>,
+    capped: bool,
+}
+
+impl LinkPeople {
+    /// How many people the link named, the user and repeats left out.
+    fn named(&self) -> usize {
+        self.entries.len() + self.unreadable.len()
     }
-    found
+
+    fn addresses(&self) -> Vec<String> {
+        self.entries
+            .iter()
+            .filter_map(|entry| match entry {
+                LinkEntry::Address(address) => Some(address.clone()),
+                LinkEntry::UserId(_) => None,
+            })
+            .collect()
+    }
+}
+
+/// The `users=` entries worth looking up: each mail address and Teams user id once, not the user
+/// themself, at most `LINK_PEOPLE_LIMIT` of them.
+fn link_people(users: &[String], me: Option<&str>, own_email: &str) -> LinkPeople {
+    let me = me.map(|me| me.strip_prefix(ORGID_PREFIX).unwrap_or(me));
+    let own_email = own_email.trim();
+    let mut people = LinkPeople::default();
+    let mut seen = HashSet::new();
+    for user in users {
+        let user = user.trim();
+        let (entry, is_me) = if user.contains('@') {
+            let is_me = !own_email.is_empty() && user.eq_ignore_ascii_case(own_email);
+            (LinkEntry::Address(user.to_lowercase()), is_me)
+        } else if let Some(user_id) = teams_user_id(user) {
+            let is_me = me.is_some_and(|me| me.eq_ignore_ascii_case(&user_id));
+            (LinkEntry::UserId(user_id), is_me)
+        } else {
+            if !user.is_empty() {
+                people.unreadable.push(user.to_owned());
+            }
+            continue;
+        };
+        let key = match &entry {
+            LinkEntry::Address(address) => address.clone(),
+            LinkEntry::UserId(user_id) => user_id.to_lowercase(),
+        };
+        if is_me || !seen.insert(key) {
+            continue;
+        }
+        if people.entries.len() == LINK_PEOPLE_LIMIT {
+            people.capped = true;
+            continue;
+        }
+        people.entries.push(entry);
+    }
+    people
+}
+
+const ORGID_PREFIX: &str = "8:orgid:";
+
+/// A person's user id from `8:orgid:<guid>` or a bare GUID; a bot's `28:<…>` id as it is.
+fn teams_user_id(entry: &str) -> Option<String> {
+    if let Some(bot) = entry.strip_prefix("28:") {
+        return (!bot.is_empty()).then(|| entry.to_owned());
+    }
+    let guid = entry.strip_prefix(ORGID_PREFIX).unwrap_or(entry);
+    is_guid(guid).then(|| guid.to_owned())
+}
+
+fn is_guid(text: &str) -> bool {
+    let parts: Vec<&str> = text.split('-').collect();
+    parts.len() == 5
+        && parts.iter().zip([8, 4, 4, 4, 12]).all(|(part, length)| {
+            part.len() == length && part.chars().all(|c| c.is_ascii_hexdigit())
+        })
 }
 
 impl AppState {
@@ -81,9 +153,14 @@ impl AppState {
                 && self.connection != crate::backend::ConnectionState::UnsupportedAccount)
     }
 
-    /// A `users=` link: an entry with `@` is looked up in the directory, any other entry is a user
-    /// id. Opens the 1:1 with a single known person, else a new chat draft; `message` only fills the
-    /// composer.
+    fn link_people(&self, users: &[String]) -> LinkPeople {
+        let me = self.directory.me.as_ref().map(|me| me.user_id.as_str());
+        link_people(users, me, &self.own_email)
+    }
+
+    /// A `users=` link: a mail address is looked up in the directory (an address looked up before
+    /// comes from its cache), a Teams user id is taken as it is, anything else is not found. Opens
+    /// the 1:1 with a single known person, else a new chat draft; `message` only fills the composer.
     pub(crate) fn open_new_chat_link(
         &mut self,
         users: Vec<String>,
@@ -92,42 +169,58 @@ impl AppState {
         generation: u64,
         cx: &mut Context<Self>,
     ) {
-        let addresses: Vec<String> = users
-            .iter()
-            .filter(|user| user.contains('@'))
-            .cloned()
-            .collect();
+        let addresses = self.link_people(&users).addresses();
+        let names = crate::people::local_names(self);
+        let person = |address: &str, user_id: &str| MemberRecord {
+            display_name: names
+                .get(user_id)
+                .cloned()
+                .unwrap_or_else(|| address.to_owned()),
+            user_id: Some(user_id.to_owned()),
+        };
         if self.mode.demo {
             // The demo has no directory service: its people are looked up by address in the demo data.
-            let names = crate::people::local_names(self);
             let found = addresses
                 .into_iter()
                 .map(|address| {
-                    let person =
-                        crate::demo::user_id_for_address(&address).map(|user_id| MemberRecord {
-                            display_name: names
-                                .get(user_id)
-                                .cloned()
-                                .unwrap_or_else(|| address.clone()),
-                            user_id: Some(user_id.to_owned()),
-                        });
-                    (address, person)
+                    let found = crate::demo::user_id_for_address(&address)
+                        .map(|user_id| person(&address, user_id));
+                    (address, found)
                 })
                 .collect();
             self.finish_new_chat_link(users, found, topic, message, generation, cx);
             return;
         }
+        let mut found = Vec::new();
+        let mut uncached = Vec::new();
+        for address in addresses {
+            match self.directory.user_id_for_address(&address) {
+                Some(user_id) => {
+                    let known = person(&address, user_id);
+                    found.push((address, Some(known)));
+                }
+                None => uncached.push(address),
+            }
+        }
         let engine = self.engine.clone();
         cx.spawn(async move |this, cx| {
-            let found = match engine {
-                Some(engine) if !addresses.is_empty() => {
-                    app_base::runtime::spawn(resolve_addresses(engine, addresses))
+            let looked_up = match engine {
+                Some(engine) if !uncached.is_empty() => {
+                    app_base::runtime::spawn(crate::app_state::find_addresses(engine, uncached))
                         .await
                         .unwrap_or_default()
                 }
                 _ => Vec::new(),
             };
             this.update(cx, |state, cx| {
+                state.remember_addresses(&looked_up, cx);
+                found.extend(looked_up.into_iter().map(|(address, person)| {
+                    let person = person.map(|person| MemberRecord {
+                        display_name: person.display_name.unwrap_or_else(|| address.clone()),
+                        user_id: Some(person.user_id),
+                    });
+                    (address, person)
+                }));
                 state.finish_new_chat_link(users, found, topic, message, generation, cx)
             })
             .ok();
@@ -147,34 +240,57 @@ impl AppState {
         if generation != self.link_generation {
             return;
         }
+        let wanted = self.link_people(&users);
+        let named = wanted.named();
+        let me = self.directory.me.as_ref().map(|me| me.user_id.clone());
         let names = crate::people::local_names(self);
-        let mut people = Vec::new();
-        let mut missing = Vec::new();
-        for entry in users {
-            let person = if entry.contains('@') {
-                found
-                    .iter()
-                    .find(|(address, _)| *address == entry)
-                    .and_then(|(_, person)| person.clone())
-            } else {
-                Some(MemberRecord {
-                    display_name: names.get(&entry).cloned().unwrap_or_else(|| entry.clone()),
-                    user_id: Some(entry.clone()),
-                })
+        let mut people: Vec<MemberRecord> = Vec::new();
+        let mut missing = wanted.unreadable;
+        for entry in wanted.entries {
+            let (label, person) = match entry {
+                LinkEntry::Address(address) => {
+                    let person = found
+                        .iter()
+                        .find(|(found, _)| found.eq_ignore_ascii_case(&address))
+                        .and_then(|(_, person)| person.clone());
+                    (address, person)
+                }
+                LinkEntry::UserId(user_id) => {
+                    let person = MemberRecord {
+                        display_name: names
+                            .get(&user_id)
+                            .cloned()
+                            .unwrap_or_else(|| user_id.clone()),
+                        user_id: Some(user_id.clone()),
+                    };
+                    (user_id, Some(person))
+                }
             };
-            match person {
-                Some(person) => people.push(person),
-                None => missing.push(entry),
+            let Some(person) = person else {
+                missing.push(label);
+                continue;
+            };
+            // An address can turn out to be the user, or someone the link also named by id.
+            let repeated = people.iter().any(|known| known.user_id == person.user_id);
+            if person.user_id == me || repeated {
+                continue;
             }
+            people.push(person);
         }
-        if !missing.is_empty() {
-            self.raise_notice(missing_notice(&missing), None, cx);
+        if let Some(notice) = link_notice(&missing, wanted.capped) {
+            self.raise_notice(notice, None, cx);
         }
         if people.is_empty() {
             return;
         }
         self.pending_composer_text = message;
-        match new_chat_outcome(&self.sidebar.chats, self.directory.me.as_ref(), people) {
+        let outcome = new_chat_outcome(
+            &self.sidebar.chats,
+            self.directory.me.as_ref(),
+            people,
+            named,
+        );
+        match outcome {
             NewChatOutcome::OpenChat(chat_id) => {
                 self.new_chat_topic = None;
                 let selection = Selection::Chat(chat_id);
@@ -209,7 +325,7 @@ impl AppState {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
 
     use gpui_kit::{AppContext as _, TestAppContext};
     use store::Store;
@@ -218,9 +334,14 @@ mod tests {
     use crate::app_state::Mode;
     use teams_core::TeamsLink;
 
+    const ME: &str = "00000000-0000-0000-0000-0000000000e1";
+    const ANN: &str = "00000000-0000-0000-0000-0000000000a1";
+    const BOB: &str = "00000000-0000-0000-0000-0000000000b2";
+    const CAROL: &str = "00000000-0000-0000-0000-0000000000c3";
+
     fn me() -> Person {
         Person {
-            user_id: "me".into(),
+            user_id: ME.into(),
             display_name: "Me".into(),
         }
     }
@@ -236,31 +357,31 @@ mod tests {
         ChatRecord {
             id: id.into(),
             kind: "oneOnOne".into(),
-            members: vec![member("me", "Me"), member(with, "Ann")],
+            members: vec![member(ME, "Me"), member(with, "Ann")],
             ..Default::default()
         }
     }
 
     #[test]
     fn one_person_with_a_chat_opens_that_chat() {
-        let chats = [one_on_one("19:ann", "ann")];
+        let chats = [one_on_one("19:ann", ANN)];
         assert_eq!(
-            new_chat_outcome(&chats, Some(&me()), vec![member("ann", "Ann")]),
+            new_chat_outcome(&chats, Some(&me()), vec![member(ANN, "Ann")], 1),
             NewChatOutcome::OpenChat("19:ann".into())
         );
     }
 
     #[test]
     fn a_new_person_or_a_group_opens_a_draft() {
-        let chats = [one_on_one("19:ann", "ann")];
-        let bob = vec![member("bob", "Bob")];
+        let chats = [one_on_one("19:ann", ANN)];
+        let bob = vec![member(BOB, "Bob")];
         assert_eq!(
-            new_chat_outcome(&chats, Some(&me()), bob.clone()),
+            new_chat_outcome(&chats, Some(&me()), bob.clone(), 1),
             NewChatOutcome::Draft(bob)
         );
-        let group = vec![member("ann", "Ann"), member("bob", "Bob")];
+        let group = vec![member(ANN, "Ann"), member(BOB, "Bob")];
         assert_eq!(
-            new_chat_outcome(&chats, Some(&me()), group.clone()),
+            new_chat_outcome(&chats, Some(&me()), group.clone(), 2),
             NewChatOutcome::Draft(group)
         );
     }
@@ -268,8 +389,8 @@ mod tests {
     #[test]
     fn the_notice_lists_who_was_not_found() {
         assert_eq!(
-            missing_notice(&["ann@contoso.com".into(), "bob@contoso.com".into()]),
-            "Could not find ann@contoso.com, bob@contoso.com"
+            link_notice(&["ann@contoso.com".into(), "bob@contoso.com".into()], false).as_deref(),
+            Some("Could not find ann@contoso.com, bob@contoso.com")
         );
     }
 
@@ -291,8 +412,7 @@ mod tests {
             .detach();
             app.update(cx, |state, cx| {
                 state.directory.me = Some(me());
-                state.sidebar.chats =
-                    vec![one_on_one("19:ann", "ann"), one_on_one("19:bob", "bob")];
+                state.sidebar.chats = vec![one_on_one("19:ann", ANN), one_on_one("19:bob", BOB)];
                 state.select(Selection::Chat("19:ann".into()), cx);
             });
         });
@@ -300,7 +420,7 @@ mod tests {
         cx.update(|cx| {
             app.update(cx, |state, cx| {
                 state.finish_new_chat_link(
-                    vec!["ann".into()],
+                    vec![ANN.into()],
                     Vec::new(),
                     None,
                     Some("hello".into()),
@@ -332,11 +452,10 @@ mod tests {
         cx.update(|cx| {
             app.update(cx, |state, cx| {
                 state.directory.me = Some(me());
-                state.sidebar.chats =
-                    vec![one_on_one("19:ann", "ann"), one_on_one("19:bob", "bob")];
+                state.sidebar.chats = vec![one_on_one("19:ann", ANN), one_on_one("19:bob", BOB)];
                 state.select(Selection::Chat("19:ann".into()), cx);
                 state.finish_new_chat_link(
-                    vec!["ann".into()],
+                    vec![ANN.into()],
                     Vec::new(),
                     None,
                     Some("hello".into()),
@@ -354,7 +473,8 @@ mod tests {
         });
     }
 
-    const NEW_CHAT_LINK: &str = "https://teams.microsoft.com/l/chat/0/0?users=bob";
+    const NEW_CHAT_LINK: &str =
+        "https://teams.microsoft.com/l/chat/0/0?users=00000000-0000-0000-0000-0000000000b2";
     const MESSAGE_LINK: &str = "msteams:/l/message/19%3Aa%40thread.v2/1791368000000";
 
     #[gpui_kit::test]
@@ -381,13 +501,12 @@ mod tests {
         cx.update(|cx| {
             app.update(cx, |state, cx| {
                 state.directory.me = Some(me());
-                state.sidebar.chats =
-                    vec![one_on_one("19:ann", "ann"), one_on_one("19:bob", "bob")];
+                state.sidebar.chats = vec![one_on_one("19:ann", ANN), one_on_one("19:bob", BOB)];
                 state.select(Selection::Chat("19:ann".into()), cx);
                 let stale = state.link_generation;
                 assert!(state.open_teams_link(MESSAGE_LINK, cx));
                 state.finish_new_chat_link(
-                    vec!["bob".into(), "nobody@contoso.com".into()],
+                    vec![BOB.into(), "nobody@contoso.com".into()],
                     vec![("nobody@contoso.com".into(), None)],
                     Some("Topic".into()),
                     Some("hello".into()),
@@ -431,7 +550,7 @@ mod tests {
                 state.directory.me = Some(me());
                 assert!(state.open_teams_link(NEW_CHAT_LINK, cx));
                 assert!(state.pending_link.is_some());
-                state.sidebar.chats = vec![one_on_one("19:bob", "bob")];
+                state.sidebar.chats = vec![one_on_one("19:bob", BOB)];
                 state.mode.demo = true;
                 state.open_pending_link(cx);
                 assert!(state.pending_link.is_none());
@@ -471,7 +590,7 @@ mod tests {
         let app = cx.update(|cx| cx.new(|_| AppState::new(store.clone(), Mode::default())));
         cx.update(|cx| {
             app.update(cx, |state, cx| {
-                state.sidebar.chats = vec![one_on_one("19:ann", "ann")];
+                state.sidebar.chats = vec![one_on_one("19:ann", ANN)];
                 assert!(state.open_teams_link(MESSAGE_LINK, cx));
                 state.select(Selection::Chat("19:ann".into()), cx);
                 // The link's chat syncs only now.
@@ -500,15 +619,14 @@ mod tests {
         cx.update(|cx| {
             app.update(cx, |state, cx| {
                 state.directory.me = Some(me());
-                state.sidebar.chats =
-                    vec![one_on_one("19:ann", "ann"), one_on_one("19:bob", "bob")];
+                state.sidebar.chats = vec![one_on_one("19:ann", ANN), one_on_one("19:bob", BOB)];
                 // The lookup of a new-chat link is under way when the user picks a chat.
                 assert!(state.open_teams_link(NEW_CHAT_LINK, cx));
                 let generation = state.link_generation;
                 state.pending_link = None;
                 state.select(Selection::Chat("19:ann".into()), cx);
                 state.finish_new_chat_link(
-                    vec!["bob".into()],
+                    vec![BOB.into()],
                     Vec::new(),
                     None,
                     Some("hello".into()),
@@ -523,7 +641,7 @@ mod tests {
                 state.pending_link = None;
                 state.start_new_chat(cx);
                 state.finish_new_chat_link(
-                    vec!["bob".into(), "carol".into()],
+                    vec![BOB.into(), CAROL.into()],
                     Vec::new(),
                     None,
                     Some("hello".into()),
@@ -560,6 +678,162 @@ mod tests {
                 })
             });
         }
+    }
+
+    fn people_ids(state: &AppState) -> Vec<&str> {
+        state
+            .new_chat_people
+            .iter()
+            .filter_map(|person| person.user_id.as_deref())
+            .collect()
+    }
+
+    fn link_state(cx: &mut TestAppContext) -> gpui_kit::Entity<AppState> {
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let app = cx.update(|cx| cx.new(|_| AppState::new(store.clone(), Mode::default())));
+        cx.update(|cx| {
+            app.update(cx, |state, _| {
+                state.directory.me = Some(me());
+                state.own_email = "me@contoso.com".into();
+                state.sidebar.chats = vec![one_on_one("19:ann", ANN), one_on_one("19:bob", BOB)];
+            })
+        });
+        app
+    }
+
+    #[gpui_kit::test]
+    fn a_link_leaves_out_the_user_repeats_and_entries_that_name_nobody(cx: &mut TestAppContext) {
+        let app = link_state(cx);
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                state.finish_new_chat_link(
+                    vec![
+                        ME.into(),
+                        "Me@Contoso.com".into(),
+                        "Carol@Contoso.com".into(),
+                        "carol@contoso.com".into(),
+                        "not a person".into(),
+                        BOB.into(),
+                        format!("8:orgid:{}", BOB.to_uppercase()),
+                        "self@contoso.com".into(),
+                    ],
+                    vec![
+                        ("carol@contoso.com".into(), Some(member(CAROL, "Carol"))),
+                        ("self@contoso.com".into(), Some(member(ME, "Me"))),
+                    ],
+                    None,
+                    None,
+                    state.link_generation,
+                    cx,
+                );
+                assert!(state.new_chat);
+                assert_eq!(people_ids(state), [CAROL, BOB]);
+                assert_eq!(
+                    state.notice.as_ref().map(|notice| notice.text.as_str()),
+                    Some("Could not find not a person")
+                );
+            })
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_link_adds_at_most_250_people_and_says_so(cx: &mut TestAppContext) {
+        let app = link_state(cx);
+        let users: Vec<String> = (0..300)
+            .map(|index| format!("00000000-0000-0000-0000-{index:012x}"))
+            .collect();
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                state.finish_new_chat_link(
+                    users,
+                    Vec::new(),
+                    None,
+                    None,
+                    state.link_generation,
+                    cx,
+                );
+                assert_eq!(state.new_chat_people.len(), 250);
+                assert_eq!(
+                    state.notice.as_ref().map(|notice| notice.text.as_str()),
+                    Some("Only the first 250 people were added")
+                );
+            })
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_link_naming_several_people_opens_a_draft_when_only_one_is_found(cx: &mut TestAppContext) {
+        let app = link_state(cx);
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                state.finish_new_chat_link(
+                    vec![ANN.into(), "nobody@contoso.com".into()],
+                    vec![("nobody@contoso.com".into(), None)],
+                    None,
+                    Some("hello".into()),
+                    state.link_generation,
+                    cx,
+                );
+                assert!(state.new_chat);
+                assert_eq!(state.selection, None);
+                assert_eq!(people_ids(state), [ANN]);
+                assert_eq!(
+                    state.notice.as_ref().map(|notice| notice.text.as_str()),
+                    Some("Could not find nobody@contoso.com")
+                );
+            })
+        });
+    }
+
+    #[gpui_kit::test]
+    fn an_address_found_before_needs_no_new_lookup(cx: &mut TestAppContext) {
+        let app = link_state(cx);
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                state.directory.address_ids.insert(
+                    "ann@contoso.com".into(),
+                    crate::data::AddressLookup::Found(ANN.into()),
+                );
+                // No engine: only the cache can know Ann.
+                let generation = state.link_generation;
+                state.open_new_chat_link(
+                    vec!["Ann@Contoso.com".into()],
+                    None,
+                    None,
+                    generation,
+                    cx,
+                );
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let state = app.read(cx);
+            assert_eq!(state.selection, Some(Selection::Chat("19:ann".into())));
+            assert!(state.notice.is_none());
+        });
+    }
+
+    #[test]
+    fn teams_user_ids_are_read_and_anything_else_is_not() {
+        assert_eq!(teams_user_id(ANN).as_deref(), Some(ANN));
+        assert_eq!(
+            teams_user_id(&format!("8:orgid:{ANN}")).as_deref(),
+            Some(ANN)
+        );
+        assert_eq!(teams_user_id("28:bot-id").as_deref(), Some("28:bot-id"));
+        for other in ["ann", "8:orgid:ann", "28:", "8:live:ann", "0000-0000"] {
+            assert_eq!(teams_user_id(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn the_notice_names_the_missing_and_the_cap_together() {
+        assert_eq!(link_notice(&[], false), None);
+        assert_eq!(
+            link_notice(&["x".into()], true).as_deref(),
+            Some("Could not find x. Only the first 250 people were added")
+        );
     }
 
     const DEMO_NEW_CHAT_LINK: &str =
