@@ -1324,13 +1324,31 @@ impl AppState {
         }
     }
 
+    /// The user opens a message; like `select`, a Teams link still on its way gives way to it.
     pub fn jump_to_message(
         &mut self,
         selection: Selection,
         message_id: String,
         cx: &mut Context<Self>,
     ) {
-        self.jump_to(
+        self.cancel_teams_link();
+        self.show_message(selection, message_id, cx);
+    }
+
+    /// The user jumps to a message; like `select`, a Teams link still on its way gives way to it.
+    pub fn jump_to(&mut self, jump: MessageJump, cx: &mut Context<Self>) {
+        self.cancel_teams_link();
+        self.show_jump(jump, cx);
+    }
+
+    /// `jump_to_message` without touching a Teams link: what a message link opens itself.
+    pub(crate) fn show_message(
+        &mut self,
+        selection: Selection,
+        message_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_jump(
             MessageJump {
                 selection,
                 message_id,
@@ -1340,7 +1358,7 @@ impl AppState {
         );
     }
 
-    pub fn jump_to(&mut self, jump: MessageJump, cx: &mut Context<Self>) {
+    fn show_jump(&mut self, jump: MessageJump, cx: &mut Context<Self>) {
         let selection = jump.selection.clone();
         self.pending_jump = Some(jump);
         if self.selection.as_ref() == Some(&selection) {
@@ -1350,7 +1368,7 @@ impl AppState {
             }
             cx.emit(AppEvent::Jump);
         } else {
-            self.select(selection, cx);
+            self.show_selection(selection, cx);
         }
     }
 
@@ -1853,7 +1871,14 @@ impl AppState {
         }
     }
 
+    /// The user starts a new chat: a Teams link still on its way gives way to it.
     pub fn start_new_chat(&mut self, cx: &mut Context<Self>) {
+        self.cancel_teams_link();
+        self.open_new_chat_draft(cx);
+    }
+
+    /// The new chat draft, without touching a Teams link: what a new-chat link opens itself.
+    pub(crate) fn open_new_chat_draft(&mut self, cx: &mut Context<Self>) {
         self.quick_view = None;
         self.new_chat = true;
         cx.emit(AppEvent::Selection);
@@ -1869,7 +1894,16 @@ impl AppState {
         cx.notify();
     }
 
+    /// The user opens a conversation: a Teams link still waiting for its chat, or still looking up
+    /// its people, must not pull them away afterwards.
     pub fn select(&mut self, selection: Selection, cx: &mut Context<Self>) {
+        self.cancel_teams_link();
+        self.show_selection(selection, cx);
+    }
+
+    /// Opens a conversation without touching a Teams link: what a link opens itself, and what the
+    /// app opens on its own at start.
+    pub fn show_selection(&mut self, selection: Selection, cx: &mut Context<Self>) {
         self.cancel_prejoin(cx);
         self.call_end = None;
         let was_drafting = std::mem::take(&mut self.new_chat);

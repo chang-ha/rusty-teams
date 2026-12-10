@@ -272,7 +272,7 @@ impl AppState {
             return;
         };
         let TeamsLink::Message(target) = target else {
-            self.select(selection, cx);
+            self.show_selection(selection, cx);
             return;
         };
         let cached = self
@@ -286,7 +286,14 @@ impl AppState {
             Some(parent) if !cached => parent,
             _ => target.message_id,
         };
-        self.jump_to_message(selection, message_id, cx);
+        self.show_message(selection, message_id, cx);
+    }
+
+    /// The user went somewhere themselves: the link waiting for its chat is dropped without a notice,
+    /// and one still looking up its people finds a newer generation and does nothing.
+    pub(crate) fn cancel_teams_link(&mut self) {
+        self.pending_link = None;
+        self.link_generation += 1;
     }
 
     /// The link still waiting for its chat, for the next process of a restart (org switch, update).

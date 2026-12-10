@@ -170,7 +170,7 @@ impl AppState {
                 // `select` stays silent for the chat that is already open; the view still has to
                 // be told, or it never takes the text.
                 let already_open = !self.new_chat && self.selection.as_ref() == Some(&selection);
-                self.select(selection, cx);
+                self.show_selection(selection, cx);
                 if already_open {
                     cx.emit(AppEvent::Selection);
                     cx.notify();
@@ -178,7 +178,8 @@ impl AppState {
             }
             NewChatOutcome::Draft(people) => {
                 self.new_chat_topic = topic;
-                self.start_group_chat_with(people, cx);
+                self.new_chat_people = people;
+                self.open_new_chat_draft(cx);
             }
         }
         // The view takes both fields while it handles the selection event, which is delivered
@@ -292,7 +293,7 @@ mod tests {
                     Vec::new(),
                     None,
                     Some("hello".into()),
-                    0,
+                    state.link_generation,
                     cx,
                 );
             });
@@ -328,7 +329,7 @@ mod tests {
                     Vec::new(),
                     None,
                     Some("hello".into()),
-                    0,
+                    state.link_generation,
                     cx,
                 );
             });
@@ -449,6 +450,79 @@ mod tests {
                 state.notice.as_ref().map(|notice| notice.text.as_str()),
                 Some("Could not find that chat or channel")
             );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_chat_the_user_opens_cancels_a_waiting_message_link(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let app = cx.update(|cx| cx.new(|_| AppState::new(store.clone(), Mode::default())));
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                state.sidebar.chats = vec![one_on_one("19:ann", "ann")];
+                assert!(state.open_teams_link(MESSAGE_LINK, cx));
+                state.select(Selection::Chat("19:ann".into()), cx);
+                // The link's chat syncs only now.
+                state.sidebar.chats.push(ChatRecord {
+                    id: "19:a@thread.v2".into(),
+                    kind: "group".into(),
+                    ..Default::default()
+                });
+                state.open_pending_link(cx);
+                assert_eq!(state.selection, Some(Selection::Chat("19:ann".into())));
+                assert_eq!(state.pending_jump, None);
+                assert!(state.pending_link.is_none());
+            })
+        });
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(61));
+        cx.run_until_parked();
+        assert!(cx.update(|cx| app.read(cx).notice.is_none()));
+    }
+
+    #[gpui_kit::test]
+    fn the_user_moving_on_cancels_a_new_chat_link_still_looking_up_people(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let app = cx.update(|cx| cx.new(|_| AppState::new(store.clone(), Mode::default())));
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                state.directory.me = Some(me());
+                state.sidebar.chats =
+                    vec![one_on_one("19:ann", "ann"), one_on_one("19:bob", "bob")];
+                // The lookup of a new-chat link is under way when the user picks a chat.
+                assert!(state.open_teams_link(NEW_CHAT_LINK, cx));
+                let generation = state.link_generation;
+                state.pending_link = None;
+                state.select(Selection::Chat("19:ann".into()), cx);
+                state.finish_new_chat_link(
+                    vec!["bob".into()],
+                    Vec::new(),
+                    None,
+                    Some("hello".into()),
+                    generation,
+                    cx,
+                );
+                assert_eq!(state.selection, Some(Selection::Chat("19:ann".into())));
+                assert_eq!(state.pending_composer_text, None);
+                // The same when the user starts a new chat of their own.
+                assert!(state.open_teams_link(NEW_CHAT_LINK, cx));
+                let generation = state.link_generation;
+                state.pending_link = None;
+                state.start_new_chat(cx);
+                state.finish_new_chat_link(
+                    vec!["bob".into(), "carol".into()],
+                    Vec::new(),
+                    None,
+                    Some("hello".into()),
+                    generation,
+                    cx,
+                );
+                assert!(state.new_chat);
+                assert!(state.new_chat_people.is_empty());
+                assert_eq!(state.pending_composer_text, None);
+            })
         });
     }
 

@@ -1029,8 +1029,9 @@ impl AppShell {
         };
         if let Some(selection) = selection {
             self.open_target = None;
+            // The app's own start target: a link carried into this start keeps waiting.
             self.state
-                .update(cx, |state, cx| state.select(selection, cx));
+                .update(cx, |state, cx| state.show_selection(selection, cx));
         }
     }
 

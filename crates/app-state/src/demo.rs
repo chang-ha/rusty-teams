@@ -762,7 +762,7 @@ pub fn start_session(state: &Entity<AppState>, cx: &mut App) {
         seed_directory(state);
         seed_orgs(state);
         state.demo_live_meetings();
-        state.select(first_selection(), cx);
+        state.show_selection(first_selection(), cx);
     });
 }
 
