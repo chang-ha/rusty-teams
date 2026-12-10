@@ -895,6 +895,30 @@ mod tests {
         );
     }
 
+    #[gpui_kit::test]
+    fn a_forwarded_new_chat_link_goes_to_the_browser_where_nobody_can_be_looked_up(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let personal = Mode {
+            context: app_base::account_context::TeamsContext::Personal,
+            ..Mode::default()
+        };
+        let app = cx.update(|cx| cx.new(|_| AppState::new(store.clone(), personal)));
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                state.run_remote_command(
+                    &crate::call::remote_command::RemoteCommand::OpenLink(NEW_CHAT_LINK.into())
+                        .encode(),
+                    cx,
+                );
+                assert!(state.notice.is_none());
+            })
+        });
+        assert_eq!(cx.opened_url().as_deref(), Some(NEW_CHAT_LINK));
+    }
+
     const DEMO_NEW_CHAT_LINK: &str =
         "https://teams.microsoft.com/l/chat/0/0?users=jonas.ortega@example.com&message=Hello";
 

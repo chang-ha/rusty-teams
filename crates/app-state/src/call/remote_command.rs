@@ -180,7 +180,14 @@ impl AppState {
             Some(RemoteCommand::EchoCall) => self.start_test_call(cx),
             Some(RemoteCommand::Hold(hold)) => self.send_call_command(CallCommand::Hold(hold)),
             Some(RemoteCommand::OpenLink(link)) => {
-                if !self.open_teams_link(&link, cx) {
+                if self.open_teams_link(&link, cx) {
+                    return;
+                }
+                if teams_core::parse_teams_link(&link).is_some() {
+                    // A Teams link this account cannot open in the app (a new chat with nobody to
+                    // look up): the browser opens it, as a click on it does.
+                    app_base::open_link::open_url(cx, &link);
+                } else {
                     self.raise_notice(link_failure_notice(None, &self.orgs), None, cx);
                 }
             }
