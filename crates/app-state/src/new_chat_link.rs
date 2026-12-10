@@ -5,7 +5,7 @@ use std::sync::Arc;
 use gpui_kit::Context;
 use store::{ChatRecord, MemberRecord};
 
-use crate::app_state::{AppState, Selection};
+use crate::app_state::{AppEvent, AppState, Selection};
 use crate::backend::Engine;
 use crate::data::{Person, existing_one_on_one};
 
@@ -131,18 +131,45 @@ impl AppState {
         }
         self.pending_composer_text = message;
         match new_chat_outcome(&self.sidebar.chats, self.directory.me.as_ref(), people) {
-            NewChatOutcome::OpenChat(chat_id) => self.select(Selection::Chat(chat_id), cx),
+            NewChatOutcome::OpenChat(chat_id) => {
+                let selection = Selection::Chat(chat_id);
+                // `select` stays silent for the chat that is already open; the view still has to
+                // be told, or it never takes the text.
+                let already_open = !self.new_chat && self.selection.as_ref() == Some(&selection);
+                self.select(selection, cx);
+                if already_open {
+                    cx.emit(AppEvent::Selection);
+                    cx.notify();
+                }
+            }
             NewChatOutcome::Draft(people) => {
                 self.new_chat_topic = topic;
                 self.start_group_chat_with(people, cx);
             }
         }
+        // The view takes both fields while it handles the selection event, which is delivered
+        // before this runs. Whatever is left (no view took it, a pinned view ignored it) must not
+        // land in the next chat the user opens.
+        cx.spawn(async move |this, cx| {
+            this.update(cx, |state, _| {
+                state.pending_composer_text = None;
+                state.new_chat_topic = None;
+            })
+            .ok();
+        })
+        .detach();
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
+    use gpui_kit::{AppContext as _, TestAppContext};
+    use store::Store;
+
     use super::*;
+    use crate::app_state::Mode;
 
     fn me() -> Person {
         Person {
@@ -197,5 +224,84 @@ mod tests {
             missing_notice(&["ann@contoso.com".into(), "bob@contoso.com".into()]),
             "Could not find ann@contoso.com, bob@contoso.com"
         );
+    }
+
+    #[gpui_kit::test]
+    fn a_link_to_the_open_chat_delivers_its_text_and_leaves_none_behind(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let app = cx.update(|cx| cx.new(|_| AppState::new(store.clone(), Mode::default())));
+        // Stands in for the conversation view: takes the text on every selection event.
+        let delivered = Arc::new(Mutex::new(Vec::new()));
+        let seen = delivered.clone();
+        cx.update(|cx| {
+            cx.subscribe(&app, move |app, event: &AppEvent, cx| {
+                if matches!(event, AppEvent::Selection) {
+                    let text = app.update(cx, |state, _| state.pending_composer_text.take());
+                    seen.lock().unwrap().push(text);
+                }
+            })
+            .detach();
+            app.update(cx, |state, cx| {
+                state.directory.me = Some(me());
+                state.sidebar.chats =
+                    vec![one_on_one("19:ann", "ann"), one_on_one("19:bob", "bob")];
+                state.select(Selection::Chat("19:ann".into()), cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                state.finish_new_chat_link(
+                    vec!["ann".into()],
+                    Vec::new(),
+                    None,
+                    Some("hello".into()),
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            delivered.lock().unwrap().last(),
+            Some(&Some("hello".to_owned()))
+        );
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                assert_eq!(state.pending_composer_text, None);
+                state.select(Selection::Chat("19:bob".into()), cx);
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(delivered.lock().unwrap().last(), Some(&None));
+    }
+
+    #[gpui_kit::test]
+    fn text_nobody_took_does_not_reach_the_next_chat(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let app = cx.update(|cx| cx.new(|_| AppState::new(store.clone(), Mode::default())));
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                state.directory.me = Some(me());
+                state.sidebar.chats =
+                    vec![one_on_one("19:ann", "ann"), one_on_one("19:bob", "bob")];
+                state.select(Selection::Chat("19:ann".into()), cx);
+                state.finish_new_chat_link(
+                    vec!["ann".into()],
+                    Vec::new(),
+                    None,
+                    Some("hello".into()),
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                state.select(Selection::Chat("19:bob".into()), cx);
+                assert_eq!(state.pending_composer_text, None);
+            })
+        });
     }
 }
