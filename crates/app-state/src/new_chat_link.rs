@@ -295,10 +295,11 @@ impl AppState {
                 self.new_chat_topic = None;
                 let selection = Selection::Chat(chat_id);
                 // `select` stays silent for the chat that is already open; the view still has to
-                // be told, or it never takes the text.
+                // be told when there is text, or it never takes it. Without text the open chat
+                // stays as it is: telling the view would reset its scroll and reply and refetch.
                 let already_open = !self.new_chat && self.selection.as_ref() == Some(&selection);
                 self.show_selection(selection, cx);
-                if already_open {
+                if already_open && self.pending_composer_text.is_some() {
                     cx.emit(AppEvent::Selection);
                     cx.notify();
                 }
@@ -686,6 +687,39 @@ mod tests {
             .iter()
             .filter_map(|person| person.user_id.as_deref())
             .collect()
+    }
+
+    #[gpui_kit::test]
+    fn a_link_without_text_to_the_open_chat_leaves_the_chat_as_it_is(cx: &mut TestAppContext) {
+        let app = link_state(cx);
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                state.select(Selection::Chat("19:ann".into()), cx)
+            })
+        });
+        cx.run_until_parked();
+        let selections = Arc::new(Mutex::new(0));
+        let seen = selections.clone();
+        cx.update(|cx| {
+            cx.subscribe(&app, move |_, event: &AppEvent, _| {
+                if matches!(event, AppEvent::Selection) {
+                    *seen.lock().unwrap() += 1;
+                }
+            })
+            .detach();
+            app.update(cx, |state, cx| {
+                state.finish_new_chat_link(
+                    vec![ANN.into()],
+                    Vec::new(),
+                    None,
+                    None,
+                    state.link_generation,
+                    cx,
+                )
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(*selections.lock().unwrap(), 0);
     }
 
     fn link_state(cx: &mut TestAppContext) -> gpui_kit::Entity<AppState> {
