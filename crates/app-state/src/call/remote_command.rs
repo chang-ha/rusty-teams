@@ -310,8 +310,13 @@ impl AppState {
 
     /// The user went somewhere themselves: the link waiting for its chat is dropped without a notice,
     /// and one still looking up its people finds a newer generation and does nothing.
+    /// Nothing changes when no link is on its way.
     pub(crate) fn cancel_teams_link(&mut self) {
+        if self.pending_link.is_none() && self.link_lookup.is_none() {
+            return;
+        }
         self.pending_link = None;
+        self.link_lookup = None;
         self.link_generation += 1;
     }
 

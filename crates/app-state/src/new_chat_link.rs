@@ -191,6 +191,7 @@ impl AppState {
             self.finish_new_chat_link(users, found, topic, message, generation, cx);
             return;
         }
+        self.link_lookup = Some(generation);
         let mut found = Vec::new();
         let mut uncached = Vec::new();
         for address in addresses {
@@ -237,6 +238,9 @@ impl AppState {
         generation: u64,
         cx: &mut Context<Self>,
     ) {
+        if self.link_lookup == Some(generation) {
+            self.link_lookup = None;
+        }
         if generation != self.link_generation {
             return;
         }
@@ -617,41 +621,50 @@ mod tests {
         cx.update(gpui_kit::init);
         let store = Arc::new(Store::open_in_memory().unwrap());
         let app = cx.update(|cx| cx.new(|_| AppState::new(store.clone(), Mode::default())));
+        // The lookup of a new-chat link is under way when the user picks a chat, or starts a new
+        // chat of their own.
+        let lookup = |state: &mut AppState, users: Vec<String>, cx: &mut Context<AppState>| {
+            assert!(state.open_teams_link(NEW_CHAT_LINK, cx));
+            let pending = state.pending_link.take().unwrap();
+            state.open_new_chat_link(users, None, Some("hello".into()), pending.generation, cx);
+        };
         cx.update(|cx| {
             app.update(cx, |state, cx| {
                 state.directory.me = Some(me());
                 state.sidebar.chats = vec![one_on_one("19:ann", ANN), one_on_one("19:bob", BOB)];
-                // The lookup of a new-chat link is under way when the user picks a chat.
-                assert!(state.open_teams_link(NEW_CHAT_LINK, cx));
-                let generation = state.link_generation;
-                state.pending_link = None;
+                lookup(state, vec![BOB.into()], cx);
                 state.select(Selection::Chat("19:ann".into()), cx);
-                state.finish_new_chat_link(
-                    vec![BOB.into()],
-                    Vec::new(),
-                    None,
-                    Some("hello".into()),
-                    generation,
-                    cx,
-                );
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
                 assert_eq!(state.selection, Some(Selection::Chat("19:ann".into())));
                 assert_eq!(state.pending_composer_text, None);
-                // The same when the user starts a new chat of their own.
-                assert!(state.open_teams_link(NEW_CHAT_LINK, cx));
-                let generation = state.link_generation;
-                state.pending_link = None;
+                lookup(state, vec![BOB.into(), CAROL.into()], cx);
                 state.start_new_chat(cx);
-                state.finish_new_chat_link(
-                    vec![BOB.into(), CAROL.into()],
-                    Vec::new(),
-                    None,
-                    Some("hello".into()),
-                    generation,
-                    cx,
-                );
-                assert!(state.new_chat);
-                assert!(state.new_chat_people.is_empty());
-                assert_eq!(state.pending_composer_text, None);
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let state = app.read(cx);
+            assert!(state.new_chat);
+            assert!(state.new_chat_people.is_empty());
+            assert_eq!(state.pending_composer_text, None);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_user_opening_a_chat_with_no_link_on_its_way_leaves_the_link_count(
+        cx: &mut TestAppContext,
+    ) {
+        let app = link_state(cx);
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                let generation = state.link_generation;
+                state.select(Selection::Chat("19:ann".into()), cx);
+                state.start_new_chat(cx);
+                assert_eq!(state.link_generation, generation);
             })
         });
     }
