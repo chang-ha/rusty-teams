@@ -2753,8 +2753,11 @@ mod tests {
                 state.open_pending_link(cx);
                 assert!(state.pending_link.is_none());
                 assert_eq!(
-                    state.pending_jump,
-                    Some(("19:a@thread.v2".into(), "1791368000000".into()))
+                    state
+                        .pending_jump
+                        .as_ref()
+                        .map(|jump| (jump.selection.conversation_id(), jump.message_id.as_str())),
+                    Some(("19:a@thread.v2", "1791368000000"))
                 );
             })
         });
@@ -2840,8 +2843,11 @@ mod tests {
                     cx,
                 );
                 assert_eq!(
-                    state.pending_jump,
-                    Some(("19:ch@thread.tacv2".into(), "1791368000000".into()))
+                    state
+                        .pending_jump
+                        .as_ref()
+                        .map(|jump| (jump.selection.conversation_id(), jump.message_id.as_str())),
+                    Some(("19:ch@thread.tacv2", "1791368000000"))
                 );
             })
         });
