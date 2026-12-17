@@ -1902,13 +1902,14 @@ fun_picker:
   custom: "Власні"
   all_emojis: Усі емодзі
   category:
-    smileys: Смайлики та емоції
-    people: Люди та тіло
-    animals: Тварини та природа
-    food: Їжа та напої
-    travel: Подорожі та місця
-    activities: Активність
-    objects: Об’єкти
+    smileys: Смайлики
+    hands: Жести руками
+    people: Люди
+    animals: Тварини
+    food: Їжа
+    travel: Туризм і подорожі
+    objects: Предмети
+    activities: Дії
     symbols: Символи
     flags: Прапори
   search_emoji: Пошук емодзі

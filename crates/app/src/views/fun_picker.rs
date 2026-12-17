@@ -7,6 +7,7 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{
     h_flex,
     input::{Input, InputEvent, InputState},
+    tooltip::Tooltip,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -34,6 +35,10 @@ const EMOJI_CELL: f32 =
     (CONTENT_WIDTH - EMOJI_GAP * (EMOJI_COLUMNS - 1) as f32) / EMOJI_COLUMNS as f32;
 const EMOJI_GAP: f32 = 2.;
 const EMOJI_SEARCH_LIMIT: usize = 240;
+const SECTION_TAB_SIZE: f32 = 28.;
+const RECENT_LABEL: &str = "fun_picker.recent";
+/// 🕘, the tab of the recent emoji.
+const RECENT_TAB: &str = "\u{1F558}";
 const GIF_COLUMNS: usize = 3;
 const GIF_GAP: f32 = 6.;
 const GIF_DEBOUNCE: Duration = Duration::from_millis(300);
@@ -145,12 +150,42 @@ fn emoji_rows(query: &str, recent: &[String]) -> Vec<EmojiRow> {
     }
     let mut rows = Vec::new();
     if !recent.is_empty() {
-        rows.push(EmojiRow::Header("fun_picker.recent"));
+        rows.push(EmojiRow::Header(RECENT_LABEL));
         rows.extend(chunked(recent.to_vec()));
     }
-    rows.push(EmojiRow::Header("fun_picker.all_emojis"));
-    rows.extend(chunked(emoji::glyphs().map(str::to_owned).collect()));
+    for category in emoticons::categories() {
+        rows.push(EmojiRow::Header(category.label));
+        rows.extend(chunked(
+            category
+                .glyphs
+                .iter()
+                .map(|glyph| (*glyph).to_owned())
+                .collect(),
+        ));
+    }
     rows
+}
+
+/// Each section of the emoji list: its name, the glyph its tab shows and its first row.
+/// A search lists no sections.
+fn emoji_sections(rows: &[EmojiRow]) -> Vec<(&'static str, String, usize)> {
+    rows.iter()
+        .enumerate()
+        .filter_map(|(row, item)| {
+            let EmojiRow::Header(label) = item else {
+                return None;
+            };
+            let icon = if *label == RECENT_LABEL {
+                RECENT_TAB.to_owned()
+            } else {
+                match rows.get(row + 1)? {
+                    EmojiRow::Cells(glyphs) => glyphs.first()?.clone(),
+                    EmojiRow::Header(_) => return None,
+                }
+            };
+            Some((*label, icon, row))
+        })
+        .collect()
 }
 
 fn sticker_rows(query: &str, chip: StickerChip) -> Vec<Vec<&'static Sticker>> {
@@ -511,7 +546,7 @@ impl FunPicker {
             ))
             .into_any_element();
         }
-        uniform_list(
+        let list = uniform_list(
             "fun-picker-emoji-list",
             self.emoji_rows.len(),
             cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
@@ -521,8 +556,54 @@ impl FunPicker {
             }),
         )
         .track_scroll(&self.emoji_scroll)
-        .size_full()
-        .into_any_element()
+        .size_full();
+        let sections = emoji_sections(&self.emoji_rows);
+        v_flex()
+            .size_full()
+            .gap(px(6.))
+            .child(div().flex_1().min_h_0().child(list))
+            .when(!sections.is_empty(), |body| {
+                body.child(self.section_tabs(sections, cx))
+            })
+            .into_any_element()
+    }
+
+    /// Like Teams: a tab per section below the list, the recent emoji behind a clock.
+    fn section_tabs(
+        &self,
+        sections: Vec<(&'static str, String, usize)>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let tabs = sections
+            .into_iter()
+            .enumerate()
+            .map(|(position, (label, glyph, row))| {
+                div()
+                    .id(("fun-picker-section", position))
+                    .size(px(SECTION_TAB_SIZE))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(6.))
+                    .text_size(px(16.))
+                    .font_family(theme::EMOJI_FONT_FAMILY)
+                    .cursor_pointer()
+                    .hover(|tab| tab.bg(theme::popup_hover()))
+                    .child(emoticons::emoji_presentation(&glyph))
+                    .tooltip(move |window, cx| Tooltip::new(tr(label)).build(window, cx))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.emoji_scroll
+                            .scroll_to_item_strict(row, ScrollStrategy::Top);
+                        cx.notify();
+                    }))
+            })
+            .collect::<Vec<_>>();
+        h_flex()
+            .flex_none()
+            .h(px(SECTION_TAB_SIZE))
+            .justify_between()
+            .children(tabs)
     }
 
     fn gif_tile(&self, gif: &Gif, index: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -782,7 +863,11 @@ impl Render for FunPicker {
 
 #[cfg(test)]
 mod tests {
-    use super::{EmojiRow, STICKER_COLUMNS, StickerChip, Tab, emoji_rows, masonry, sticker_rows};
+    use super::{
+        EmojiRow, RECENT_TAB, STICKER_COLUMNS, StickerChip, Tab, emoji_rows, emoji_sections,
+        masonry, sticker_rows,
+    };
+    use crate::emoticons;
 
     #[test]
     fn tabs_round_trip_through_their_keys() {
@@ -799,14 +884,30 @@ mod tests {
     }
 
     #[test]
-    fn emoji_rows_lead_with_recent_and_filter_by_query() {
+    fn emoji_rows_lead_with_recent_then_the_teams_sections_and_filter_by_query() {
         let recent = vec!["\u{1F44D}".to_owned()];
         let rows = emoji_rows("", &recent);
         assert!(matches!(rows[0], EmojiRow::Header("fun_picker.recent")));
         assert!(matches!(&rows[1], EmojiRow::Cells(cells) if cells == &recent));
+        let sections = emoji_sections(&rows);
+        let labels: Vec<_> = sections.iter().map(|(label, ..)| *label).collect();
+        let mut expected = vec!["fun_picker.recent"];
+        expected.extend(
+            emoticons::categories()
+                .iter()
+                .map(|category| category.label),
+        );
+        assert_eq!(labels, expected);
+        assert_eq!((sections[0].1.as_str(), sections[0].2), (RECENT_TAB, 0));
+        let first = &emoticons::categories()[0];
+        assert_eq!(
+            (sections[1].1.as_str(), sections[1].2),
+            (first.glyphs[0], 2)
+        );
         let found = emoji_rows("thumbs", &recent);
         assert!(!found.is_empty());
         assert!(found.iter().all(|row| matches!(row, EmojiRow::Cells(_))));
+        assert!(emoji_sections(&found).is_empty(), "no tabs while searching");
     }
 
     #[test]

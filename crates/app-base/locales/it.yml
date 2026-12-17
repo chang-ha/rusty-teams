@@ -1902,13 +1902,14 @@ fun_picker:
   custom: Personalizzati
   all_emojis: Tutte le emoji
   category:
-    smileys: "Faccine ed emozioni"
-    people: "Persone e corpo"
-    animals: "Animali e natura"
-    food: "Cibo e bevande"
-    travel: "Viaggi e luoghi"
-    activities: "Attività"
+    smileys: "Faccine"
+    hands: "Gesti con le mani"
+    people: "Persone"
+    animals: "Animali"
+    food: "Cibo"
+    travel: "VIAGGI E LUOGHI"
     objects: "Oggetti"
+    activities: "Attività"
     symbols: "Simboli"
     flags: "Bandiere"
   search_emoji: Cerca emoji

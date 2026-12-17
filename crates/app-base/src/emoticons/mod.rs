@@ -6,6 +6,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use teams_core::EmoticonTag;
+use unicode_segmentation::UnicodeSegmentation as _;
 
 pub use presentation::{emoji_presentation, jumbo_presentation, shows_as_emoji};
 pub use strip::{StripImages, StripLoader, StripSource, split_strip};
@@ -22,11 +23,16 @@ const TONE_ID_MARKER: &str = "-tone";
 #[derive(Debug, PartialEq, Eq)]
 pub struct Emoticon {
     pub id: &'static str,
-    pub unicode: &'static str,
+    /// The glyph without U+FE0F, the form lookups compare.
+    pub unicode: String,
+    /// The glyph as Teams inserts it, with U+FE0F where Teams has one.
+    pub glyph: &'static str,
     etag: &'static str,
     frames: u32,
     diverse: bool,
     description: &'static str,
+    /// The picker section, a key of `CATEGORIES`.
+    category: &'static str,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,14 +69,68 @@ fn catalog() -> &'static [Emoticon] {
             .lines()
             .filter_map(|line| {
                 let mut fields = line.split('\t');
+                let id = fields.next()?;
+                let glyph = fields.next()?;
                 Some(Emoticon {
-                    id: fields.next()?,
-                    unicode: fields.next()?,
+                    id,
+                    unicode: base_glyph(glyph),
+                    glyph,
                     etag: fields.next()?,
                     frames: fields.next()?.parse().ok()?,
                     diverse: fields.next()? == "1",
                     description: fields.next()?,
+                    category: fields.next()?,
                 })
+            })
+            .collect()
+    })
+}
+
+/// The sections of the Teams emoji picker in its order: the catalog's category column and
+/// the locale key of the section name.
+const CATEGORIES: [(&str, &str); 9] = [
+    ("smileys", "fun_picker.category.smileys"),
+    ("hands", "fun_picker.category.hands"),
+    ("people", "fun_picker.category.people"),
+    ("animals", "fun_picker.category.animals"),
+    ("food", "fun_picker.category.food"),
+    ("travel", "fun_picker.category.travel"),
+    ("objects", "fun_picker.category.objects"),
+    ("activities", "fun_picker.category.activities"),
+    ("symbols", "fun_picker.category.symbols"),
+];
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Category {
+    /// Locale key of the section name.
+    pub label: &'static str,
+    /// Each glyph once, as Teams inserts it: emoticons that share a glyph show once.
+    pub glyphs: Vec<&'static str>,
+}
+
+/// A glyph the picker can draw and insert: one emoji grapheme. Teams-only emoticons without
+/// one carry their shortcut, such as `(oreo)`, or several emoji.
+fn is_one_emoji(glyph: &str) -> bool {
+    glyph.graphemes(true).count() == 1 && shows_as_emoji(glyph)
+}
+
+/// The emoji of the Teams picker by section, in Teams order.
+pub fn categories() -> &'static [Category] {
+    static GROUPED: OnceLock<Vec<Category>> = OnceLock::new();
+    GROUPED.get_or_init(|| {
+        CATEGORIES
+            .iter()
+            .map(|&(key, label)| {
+                let mut glyphs: Vec<&'static str> = Vec::new();
+                let offered = catalog()
+                    .iter()
+                    .filter(|emoticon| emoticon.category == key && is_one_emoji(emoticon.glyph));
+                for emoticon in offered {
+                    if !glyphs.contains(&emoticon.glyph) {
+                        glyphs.push(emoticon.glyph);
+                    }
+                }
+                Category { label, glyphs }
             })
             .collect()
     })
@@ -91,7 +151,7 @@ fn toneable_glyphs() -> &'static HashSet<&'static str> {
         catalog()
             .iter()
             .filter(|emoticon| emoticon.diverse)
-            .map(|emoticon| emoticon.unicode)
+            .map(|emoticon| emoticon.unicode.as_str())
             .collect()
     })
 }
@@ -172,7 +232,12 @@ fn first_characters() -> &'static HashSet<char> {
 
 fn known_glyphs() -> &'static HashSet<&'static str> {
     static PARSED: OnceLock<HashSet<&'static str>> = OnceLock::new();
-    PARSED.get_or_init(|| catalog().iter().map(|emoticon| emoticon.unicode).collect())
+    PARSED.get_or_init(|| {
+        catalog()
+            .iter()
+            .map(|emoticon| emoticon.unicode.as_str())
+            .collect()
+    })
 }
 
 pub fn send_tag(glyph: &str) -> Option<EmoticonTag> {
@@ -207,6 +272,53 @@ pub fn send_tag(glyph: &str) -> Option<EmoticonTag> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn categories_are_the_teams_picker_sections_in_teams_order() {
+        let labels: Vec<_> = categories().iter().map(|category| category.label).collect();
+        let expected: Vec<_> = CATEGORIES.iter().map(|(_, label)| *label).collect();
+        assert_eq!(labels, expected);
+        assert!(
+            catalog()
+                .iter()
+                .all(|emoticon| CATEGORIES.iter().any(|(key, _)| *key == emoticon.category))
+        );
+        for category in categories() {
+            let distinct: HashSet<_> = category.glyphs.iter().collect();
+            assert_eq!(distinct.len(), category.glyphs.len(), "{}", category.label);
+        }
+        let section = |label: &str| {
+            &categories()
+                .iter()
+                .find(|category| category.label == label)
+                .unwrap()
+                .glyphs
+        };
+        let smileys = section("fun_picker.category.smileys");
+        assert_eq!(smileys[0], "\u{1F603}");
+        assert!(
+            smileys.contains(&"\u{2764}\u{FE0F}"),
+            "the heart as Teams inserts it"
+        );
+        assert!(
+            smileys.contains(&"\u{1F44B}"),
+            "U+1F44B shows in two sections, as in Teams"
+        );
+        assert!(section("fun_picker.category.hands").contains(&"\u{1F44B}"));
+        assert!(!section("fun_picker.category.food").contains(&"(oreo)"));
+        let symbols = section("fun_picker.category.symbols");
+        assert!(
+            symbols.contains(&"#\u{FE0F}\u{20E3}"),
+            "a keycap is one emoji"
+        );
+        assert!(!symbols.contains(&"5\u{FE0F}\u{20E3}0\u{FE0F}\u{20E3}"));
+        assert!(
+            categories()
+                .iter()
+                .all(|category| !category.glyphs.contains(&"\u{1F1F0}\u{1F1F7}")),
+            "Teams has no flags"
+        );
+    }
 
     #[test]
     fn only_emoji_in_the_teams_catalog_have_a_still_image() {

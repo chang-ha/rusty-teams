@@ -1902,13 +1902,14 @@ fun_picker:
   custom: Niestandardowe
   all_emojis: Wszystkie emoji
   category:
-    smileys: "Buźki i emocje"
-    people: "Ludzie i ciało"
-    animals: "Zwierzęta i natura"
-    food: "Jedzenie i picie"
+    smileys: "Buźki"
+    hands: "Gesty"
+    people: "Ludzie"
+    animals: "Zwierzęta"
+    food: "Jedzenie"
     travel: "Podróże i miejsca"
-    activities: "Aktywności"
     objects: "Przedmioty"
+    activities: "Działania"
     symbols: "Symbole"
     flags: "Flagi"
   search_emoji: Szukaj emoji

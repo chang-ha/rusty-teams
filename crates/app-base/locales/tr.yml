@@ -1902,13 +1902,14 @@ fun_picker:
   custom: Özel
   all_emojis: Tüm emojiler
   category:
-    smileys: İfadeler ve duygular
-    people: İnsanlar ve vücut
-    animals: Hayvanlar ve doğa
-    food: Yiyecek ve içecek
+    smileys: Yüzler
+    hands: El hareketleri
+    people: Kişiler
+    animals: Hayvanlar
+    food: Yiyecek
     travel: Seyahat ve yerler
-    activities: Etkinlikler
     objects: Nesneler
+    activities: Etkinlikler
     symbols: Semboller
     flags: Bayraklar
   search_emoji: Emoji ara
