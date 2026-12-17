@@ -242,6 +242,10 @@ pub fn chat_item(chat: &ChatRecord, input: &SectionInput<'_>, folder_id: Option<
         })
         .flatten()
         .filter(|user_id| !is_bot_id(user_id));
+    let shows_time = input
+        .directory
+        .section_settings
+        .enabled(ChatSection::TimeStamps);
     let typing_names = input.typing.names(&chat.id);
     let preview = if typing_names.is_empty() {
         preview_for(chat, me)
@@ -254,6 +258,7 @@ pub fn chat_item(chat: &ChatRecord, input: &SectionInput<'_>, folder_id: Option<
         time_label: chat
             .preview_at
             .or(chat.last_message_at)
+            .filter(|_| shows_time)
             .map(|time| {
                 format::list_time_label(time, input.offset.at(input.now).date_naive(), input.offset)
             })
@@ -1714,6 +1719,18 @@ mod tests {
         let collapsed = HashSet::new();
         let item = chat_item(&chats[0], &input(&chats, &directory, &collapsed), None);
         assert_eq!(item.time_label, "09:30");
+    }
+
+    #[test]
+    fn the_time_follows_the_teams_timestamps_setting() {
+        let chats = vec![chat("a", "group", false)];
+        let mut directory = Directory::default();
+        directory
+            .section_settings
+            .set(ChatSection::TimeStamps, false);
+        let collapsed = HashSet::new();
+        let item = chat_item(&chats[0], &input(&chats, &directory, &collapsed), None);
+        assert_eq!(item.time_label, "");
     }
 
     #[test]
