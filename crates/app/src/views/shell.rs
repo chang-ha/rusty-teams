@@ -36,7 +36,7 @@ use super::shortcuts::{
     ZoomShareOut, ZoomShareReset,
 };
 use super::shortcuts_dialog::{ShortcutsDialog, ShortcutsDialogEvent};
-use super::sidebar::{SidebarEvent, SidebarTab, SidebarView};
+use super::sidebar::{SidebarEvent, SidebarTab, SidebarView, hosted_sidebar};
 use super::splash::{self, Phase, Splash, StartupFacts};
 use super::status_menu::{own_status_button, settings_more_button};
 use super::status_message_dialog::{StatusMessageDialog, StatusMessageDialogEvent};
@@ -1488,14 +1488,7 @@ impl AppShell {
                     .flex_none()
                     .when(!collapsed, |group| group.child(self.rail.clone()))
                     .when(show_sidebar, |group| {
-                        group.child(
-                            self.sidebar.clone().cached(
-                                StyleRefinement::default()
-                                    .w(px(list_width))
-                                    .h_full()
-                                    .flex_none(),
-                            ),
-                        )
+                        group.child(hosted_sidebar(self.sidebar.clone(), list_width, cx))
                     }),
             )
             .child(match () {

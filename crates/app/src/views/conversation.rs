@@ -2422,7 +2422,7 @@ impl Render for TypingPulse {
                     .top(px(slot.y))
                     .w(px(slot.w))
                     .h(px(slot.h))
-                    .child(typing_dots())
+                    .child(typing_dots(theme::text_muted()))
             })
     }
 }
@@ -2440,7 +2440,7 @@ fn typing_view_origin(measure: &Rc<TypingMeasure>) -> impl IntoElement {
     .bottom_0()
 }
 
-fn typing_dot_span() -> (f32, f32) {
+pub(crate) fn typing_dot_span() -> (f32, f32) {
     let gaps = TYPING_DOT_COUNT.saturating_sub(1) as f32 * TYPING_DOT_GAP;
     (
         TYPING_DOT_COUNT as f32 * TYPING_DOT_SIZE + gaps,
@@ -2509,7 +2509,8 @@ fn typing_dot_slot(measure: &Rc<TypingMeasure>, pulse: Entity<TypingPulse>) -> i
         )
 }
 
-fn typing_dots() -> impl IntoElement {
+/// The three pulsing dots of someone typing, here and in the chat list.
+pub(crate) fn typing_dots(color: Hsla) -> impl IntoElement {
     h_flex()
         .gap(px(TYPING_DOT_GAP))
         .flex_none()
@@ -2518,7 +2519,7 @@ fn typing_dots() -> impl IntoElement {
             div()
                 .size(px(TYPING_DOT_SIZE))
                 .rounded_full()
-                .bg(theme::text_muted())
+                .bg(color)
                 .with_animation(
                     ElementId::NamedInteger("typing-dot".into(), index as u64),
                     Animation::new(TYPING_PULSE_PERIOD)
