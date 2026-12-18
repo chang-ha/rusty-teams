@@ -10,7 +10,7 @@ use gpui_kit::component::{Disableable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::reaction_picker::{Offer, ReactionPicker};
+use super::reaction_picker::{Offer, ReactionPicker, popover_open_change};
 use super::widgets::{Corner, corner_badge, icon};
 use crate::app_state::AppState;
 use crate::default_reactions::{
@@ -131,14 +131,7 @@ impl CustomizeForm {
         let popover = Popover::new(("customize-reaction-picker", index))
             .anchor(Anchor::TopLeft)
             .trigger(trigger)
-            .on_open_change({
-                let picker = self.picker.clone();
-                move |open, window, cx| {
-                    if *open {
-                        picker.update(cx, |picker, cx| picker.reset(window, cx));
-                    }
-                }
-            })
+            .on_open_change(popover_open_change(self.picker.clone()))
             .content(move |_, _, cx| {
                 let popover = cx.entity().downgrade();
                 let view = view.clone();

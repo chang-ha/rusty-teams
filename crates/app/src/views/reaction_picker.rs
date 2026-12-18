@@ -52,7 +52,32 @@ impl Offer {
 
     /// A cell is offered when it is the reaction it sends and this picker can make that one.
     fn offers(self, item: &PickerItem, tone: u8) -> bool {
-        sent_as(item, tone).as_ref() == Some(item) && self.allows(&reaction_value(item, tone))
+        sent_as(item, tone).is_some_and(|sent| same_cell(&sent, item))
+            && self.allows(&reaction_value(item, tone))
+    }
+}
+
+/// One emoticon id can sit in two Teams sections; either cell is that emoticon.
+fn same_cell(left: &PickerItem, right: &PickerItem) -> bool {
+    match (left, right) {
+        (PickerItem::Emoticon(left), PickerItem::Emoticon(right)) => left.id == right.id,
+        _ => left == right,
+    }
+}
+
+/// What a popover holding `picker` does when it opens or closes. A pick closes the popover from
+/// inside the picker's own update, so the close stops the play once that update has ended
+/// instead of updating the picker again.
+pub fn popover_open_change(
+    picker: Entity<ReactionPicker>,
+) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
+    move |open, window, cx| {
+        if *open {
+            picker.update(cx, |picker, cx| picker.reset(window, cx));
+        } else {
+            let picker = picker.clone();
+            cx.defer(move |cx| picker.update(cx, |picker, cx| picker.closed(cx)));
+        }
     }
 }
 
@@ -68,16 +93,21 @@ fn reaction_value(item: &PickerItem, tone: u8) -> String {
 
 /// The emoticon a reaction with `item` turns out as. A reaction names a Teams emoticon by the
 /// glyph it is drawn on, and the chat service keys a glyph by its first emoticon: 🙂 is `smile`,
-/// never the stingray drawn on it, and a plain 👍 is `like`, while 👍🏼 is `yes-tone2`. None for
-/// an emoticon on a borrowed glyph that no reaction key names.
+/// never the stingray drawn on it, and a plain 👍 is `like`, while 👍🏼 is `yes-tone2`. The
+/// picker draws its cells in its skin tone, so that emoticon stands for the reaction only when it
+/// sends the same key in that tone: a plain 🎤 is `dropthemic`, but the drop-the-mic cell sends
+/// `dropthemic-tone2` in a tone. None when no cell stands for the reaction.
 fn sent_as(item: &PickerItem, tone: u8) -> Option<PickerItem> {
     let PickerItem::Emoticon(emoticon) = item else {
         return Some(item.clone());
     };
-    let keyed = chatsvc::reaction_key(&emoticon.glyph_with_tone(tone))
-        .and_then(|key| emoticons::by_id(emoticons::base_id(&key)));
-    match keyed {
-        Some(sent) => Some(PickerItem::Emoticon(sent)),
+    let key = chatsvc::reaction_key(&emoticon.glyph_with_tone(tone));
+    match key
+        .as_deref()
+        .and_then(|key| emoticons::by_id(emoticons::base_id(key)))
+    {
+        Some(sent) => (chatsvc::reaction_key(&sent.glyph_with_tone(tone)) == key)
+            .then_some(PickerItem::Emoticon(sent)),
         None => emoticon.send_id().is_none().then(|| item.clone()),
     }
 }
@@ -93,6 +123,12 @@ fn reaction_rows(
     offer: Offer,
     tone: u8,
 ) -> Vec<EmojiRow> {
+    // A default reaction is saved without its tone, so its cells are told apart without one.
+    let tone = if offer == Offer::DefaultReactions {
+        0
+    } else {
+        tone
+    };
     let as_reaction = |entry: &str| sent_as(&PickerItem::of(entry), tone);
     if query.is_empty() {
         let recent = recent
@@ -569,5 +605,77 @@ mod tests {
         let hits = search_reactions("a", &[], &custom);
         assert!(hits[..=EMOJI_COLUMNS].contains(&custom[0]));
         assert!(hits.contains(&custom[49]));
+    }
+
+    #[test]
+    fn a_cell_sends_the_reaction_key_of_the_emoticon_it_stands_for() {
+        use crate::views::emoji_grid::emoji_rows;
+        let mut wrong = Vec::new();
+        for tone in [0, 2] {
+            for item in cells(&emoji_rows("", &[], &[])) {
+                let Some(sent) = sent_as(&item, tone) else {
+                    continue;
+                };
+                let (shown, meant) = (
+                    chatsvc::reaction_key(&reaction_value(&sent, tone)),
+                    chatsvc::reaction_key(&reaction_value(&item, tone)),
+                );
+                if shown != meant {
+                    wrong.push(format!(
+                        "{item:?} tone {tone}: {meant:?} shown as {shown:?}"
+                    ));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[gpui_kit::test]
+    fn a_pick_closes_its_popover_while_the_picker_is_still_updating(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use super::{AppState, ReactionPicker, popover_open_change};
+        use crate::app_state::Mode;
+        use gpui_kit::AppContext as _;
+        use gpui_kit::base::PopoverState;
+        use std::cell::RefCell;
+        use std::collections::HashSet;
+        use std::rc::Rc;
+        use std::sync::Arc;
+        use store::Store;
+
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let (picker, cx) = cx.add_window_view(|window, cx| {
+            let app = cx.new(|_| AppState::new(store.clone(), Mode::default()));
+            let recent = cx.new(|_| crate::emoji::Recent::load(&store));
+            ReactionPicker::new(app, recent, window, cx)
+        });
+        let picked = Rc::new(RefCell::new(Vec::<String>::new()));
+        cx.update(|window, cx| {
+            let handler: Rc<dyn Fn(&bool, &mut gpui_kit::Window, &mut gpui_kit::App)> =
+                Rc::new(popover_open_change(picker.clone()));
+            let popover = cx.new(|cx| {
+                let mut state = PopoverState::new(true, cx);
+                state.set_on_open_change(Some(handler));
+                state
+            });
+            picker.update(cx, |picker, cx| {
+                let picked = picked.clone();
+                picker.set_target(
+                    Rc::new(move |glyph, _, _| picked.borrow_mut().push(glyph.to_owned())),
+                    Rc::new(|_, _| {}),
+                    popover.downgrade(),
+                    HashSet::new(),
+                    Offer::ChatReactions,
+                    cx,
+                );
+                // A click on a cell picks, and the pick closes the popover, inside this update.
+                picker.pick("\u{1F44D}", false, window, cx);
+            });
+            assert!(!popover.read(cx).is_open());
+        });
+        cx.run_until_parked();
+        assert_eq!(*picked.borrow(), ["\u{1F44D}"]);
     }
 }

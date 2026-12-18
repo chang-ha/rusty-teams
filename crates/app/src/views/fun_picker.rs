@@ -240,6 +240,22 @@ impl FunPicker {
         self.grid.update(cx, EmojiGrid::stop_play);
     }
 
+    /// What a popover holding `picker` does when it opens or closes. A GIF or sticker pick closes
+    /// the popover from inside the picker's own update, so the close stops the play once that
+    /// update has ended instead of updating the picker again.
+    pub fn popover_open_change(
+        picker: Entity<FunPicker>,
+    ) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
+        move |open, window, cx| {
+            if *open {
+                picker.update(cx, |picker, cx| picker.reset(window, cx));
+            } else {
+                let picker = picker.clone();
+                cx.defer(move |cx| picker.update(cx, FunPicker::closed));
+            }
+        }
+    }
+
     pub fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let store = self.app.read(cx).store.clone();
         self.recent.reload(&store);
