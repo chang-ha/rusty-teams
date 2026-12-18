@@ -2,8 +2,11 @@
 //! in the reaction picker: the recent emoji, its sections with every emoticon by its own picture,
 //! the organisation's emoji, a toolbar of section icons, and a play under the pointer.
 
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpui_kit::component::{h_flex, tooltip::Tooltip, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -38,6 +41,10 @@ const SECTION_ICON_SIZE: f32 = 18.;
 /// Teams plays an emoticon, and an organisation's emoji, three times when the pointer lands
 /// on it.
 const HOVER_LOOPS: u32 = 3;
+/// Teams plays an organisation's emoji in its pickers for ten seconds when the emoji comes into
+/// view, once, and for ten seconds under the pointer (`customAnimationConfig` of its emoji
+/// picker: `{hover: {durationMs: 1e4}, viewport: {durationMs: 1e4, once: true}}`).
+const CUSTOM_PLAY: Duration = Duration::from_secs(10);
 pub const RECENT_LABEL: &str = "fun_picker.recent";
 pub const CUSTOM_LABEL: &str = "fun_picker.custom";
 
@@ -301,7 +308,30 @@ pub struct EmojiGrid {
     marker: Option<Marker>,
     /// Shown in place of the list when it has no rows.
     empty_message: SharedString,
+    /// When each organisation's emoji, by its section and key, first showed its picture since
+    /// the picker opened or searched: Teams plays it from then on, once.
+    custom_shown: HashMap<(Option<&'static str>, String), Instant>,
     _subscriptions: [Subscription; 2],
+}
+
+/// What an organisation's emoji cell shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CustomPlay {
+    /// Its play under the pointer, which counts its plays.
+    Hover(u64),
+    /// Its play since it came into view.
+    Shown,
+    Still,
+}
+
+impl CustomPlay {
+    fn at(hover: Option<u64>, shown: Instant, now: Instant) -> Self {
+        match hover {
+            Some(generation) => CustomPlay::Hover(generation),
+            None if now.duration_since(shown) < CUSTOM_PLAY => CustomPlay::Shown,
+            None => CustomPlay::Still,
+        }
+    }
 }
 
 impl EventEmitter<GridPick> for EmojiGrid {}
@@ -332,6 +362,7 @@ impl EmojiGrid {
             tone_menu: None,
             marker: None,
             empty_message: SharedString::default(),
+            custom_shown: HashMap::new(),
             _subscriptions: [images, released],
         }
     }
@@ -370,6 +401,10 @@ impl EmojiGrid {
             self.list.scroll_to(top);
         } else {
             self.tone_menu = None;
+        }
+        if !keep_scroll {
+            // A new search or a reopened picker shows new cells, which come into view again.
+            self.custom_shown.clear();
         }
         self.chosen_section = None;
         let play = self.playing.take();
@@ -453,6 +488,27 @@ impl EmojiGrid {
         cx.notify();
     }
 
+    /// When the cell of `key` in `section` first showed its picture: `now` the first time.
+    fn custom_shown_at(
+        &mut self,
+        section: Option<&'static str>,
+        key: &str,
+        now: Instant,
+    ) -> Instant {
+        *self
+            .custom_shown
+            .entry((section, key.to_owned()))
+            .or_insert(now)
+    }
+
+    /// The section heading above `row`, None in a search's finds.
+    fn section_of(&self, row: usize) -> Option<&'static str> {
+        self.rows[..row].iter().rev().find_map(|row| match row {
+            EmojiRow::Header(label) => Some(*label),
+            EmojiRow::Cells(_) => None,
+        })
+    }
+
     fn play_generation(&self, cell: usize) -> Option<u64> {
         self.playing
             .as_ref()
@@ -495,10 +551,11 @@ impl EmojiGrid {
         .into_any_element()
     }
 
-    /// An organisation's emoji still, as Teams shows it, and playing three times under the
-    /// pointer like a Teams emoticon. Its name stands in until its picture has loaded.
+    /// An organisation's emoji as Teams' pickers show it: playing for ten seconds once it has
+    /// come into view and for ten seconds under the pointer, otherwise still. Its name stands in
+    /// until its picture has loaded.
     fn custom_picture(
-        &self,
+        &mut self,
         key: &str,
         cell: usize,
         window: &mut Window,
@@ -520,13 +577,26 @@ impl EmojiGrid {
                 .child(format!(":{}:", emoji.name))
                 .into_any_element();
         };
-        let picture = match self.play_generation(cell) {
-            Some(generation) => frame_sheet(
+        let now = Instant::now();
+        let section = self.section_of(cell / EMOJI_COLUMNS);
+        let shown = self.custom_shown_at(section, key, now);
+        let picture = match CustomPlay::at(self.play_generation(cell), shown, now) {
+            CustomPlay::Hover(generation) => frame_sheet(
                 ("emoji-grid-custom-play", generation as usize),
                 image,
-                Playback::Times(HOVER_LOOPS),
+                Playback::For(CUSTOM_PLAY),
             ),
-            None => still_frame(image),
+            CustomPlay::Shown => {
+                // A fresh element per showing, so it starts at the first frame.
+                let mut hasher = DefaultHasher::new();
+                shown.hash(&mut hasher);
+                frame_sheet(
+                    ("emoji-grid-custom-shown", hasher.finish() as usize),
+                    image,
+                    Playback::For(CUSTOM_PLAY),
+                )
+            }
+            CustomPlay::Still => still_frame(image),
         };
         div()
             .size(px(EMOTICON_SIZE))
@@ -767,10 +837,11 @@ impl Render for EmojiGrid {
 #[cfg(test)]
 mod tests {
     use super::{
-        CUSTOM_LABEL, EMOJI_COLUMNS, EmojiRow, PickerItem, PlaySource, RECENT_LABEL,
-        active_section, browse_rows, emoji_rows, emoji_sections,
+        CUSTOM_LABEL, CUSTOM_PLAY, CustomPlay, EMOJI_COLUMNS, EmojiRow, PickerItem, PlaySource,
+        RECENT_LABEL, active_section, browse_rows, emoji_rows, emoji_sections,
     };
     use crate::emoticons;
+    use std::time::{Duration, Instant};
 
     fn ids(row: &EmojiRow) -> Vec<String> {
         match row {
@@ -912,6 +983,23 @@ mod tests {
     }
 
     #[test]
+    fn an_organisations_emoji_plays_ten_seconds_once_shown_and_ten_under_the_pointer() {
+        let shown = Instant::now();
+        let later = |seconds| shown + Duration::from_secs(seconds);
+        assert_eq!(CustomPlay::at(None, shown, later(0)), CustomPlay::Shown);
+        assert_eq!(CustomPlay::at(None, shown, later(9)), CustomPlay::Shown);
+        assert_eq!(
+            CustomPlay::at(None, shown, shown + CUSTOM_PLAY),
+            CustomPlay::Still
+        );
+        assert_eq!(
+            CustomPlay::at(Some(4), shown, later(30)),
+            CustomPlay::Hover(4),
+            "the pointer plays it again whenever"
+        );
+    }
+
+    #[test]
     fn a_recent_emoji_in_two_skin_tones_is_one_cell() {
         let yes = PickerItem::Emoticon(emoticons::by_id("yes").unwrap());
         let rows = browse_rows(vec![yes.clone(), yes.clone()], |_| true, &[]);
@@ -958,6 +1046,48 @@ mod tests {
                 !cx.has_asset::<StripLoader>(&smile),
                 "a grid that goes frees its play"
             )
+        });
+    }
+
+    #[gpui_kit::test]
+    fn an_organisations_emoji_comes_into_view_once_per_opening(cx: &mut gpui_kit::TestAppContext) {
+        use super::{AppState, EmojiGrid};
+        use crate::app_state::Mode;
+        use gpui_kit::AppContext as _;
+        use std::sync::Arc;
+        use store::Store;
+
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let app = cx.new(|_| AppState::new(store, Mode::default()));
+        let grid = cx.new(|cx| EmojiGrid::new(app.clone(), cx));
+        let (party, first, later) = (
+            "party;0-demo-party",
+            Instant::now(),
+            Instant::now() + Duration::from_secs(3),
+        );
+        let custom = Some(CUSTOM_LABEL);
+        cx.update(|cx| {
+            grid.update(cx, |grid, cx| {
+                assert_eq!(grid.custom_shown_at(custom, party, first), first);
+                assert_eq!(
+                    grid.custom_shown_at(custom, party, later),
+                    first,
+                    "scrolled back into view, it does not start over"
+                );
+                assert_eq!(
+                    grid.custom_shown_at(Some(RECENT_LABEL), party, later),
+                    later,
+                    "its cell among the recent emoji is a cell of its own"
+                );
+                // Its picture loading into the rows keeps what showed.
+                let rows = vec![EmojiRow::Header(CUSTOM_LABEL)];
+                grid.set_rows(rows.clone(), "", true, cx);
+                assert_eq!(grid.custom_shown_at(custom, party, later), first);
+                // Reopened, the picker shows it anew.
+                grid.set_rows(rows, "", false, cx);
+                assert_eq!(grid.custom_shown_at(custom, party, later), later);
+            });
         });
     }
 }

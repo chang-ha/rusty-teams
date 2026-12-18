@@ -14,6 +14,9 @@ pub enum Playback {
     Forever,
     /// This many times, then it rests on its first frame.
     Times(u32),
+    /// Loop after loop for this long, then it rests on its first frame, as Teams plays a GIF
+    /// for a set time.
+    For(Duration),
 }
 
 /// The frames of `image`, each for its own delay, fitted into the element. An element with a
@@ -31,20 +34,20 @@ pub fn frame_sheet(
     let (Some(shortest), true) = (shortest, ends.len() > 1) else {
         return Frame { image, index: 0 }.into_any_element();
     };
-    let loops = match playback {
-        Playback::Forever => 1,
-        Playback::Times(times) => times.max(1),
-    };
+    let length = play_length(period, playback);
+    if length.is_zero() {
+        return Frame { image, index: 0 }.into_any_element();
+    }
     // A redraw comes one interval after the last plus the wait for the display, so sampling at
     // the frame rate would skip about one frame in five; twice that shows every frame.
-    let animation = Animation::new(period * loops).with_max_fps(2. / shortest.as_secs_f32());
+    let animation = Animation::new(length).with_max_fps(2. / shortest.as_secs_f32());
     let animation = match playback {
         Playback::Forever => animation.repeat(),
-        Playback::Times(_) => animation,
+        Playback::Times(_) | Playback::For(_) => animation,
     };
     Frame { image, index: 0 }
         .with_animation(id, animation, move |frame, delta| Frame {
-            index: frame_index(&ends, loops, delta),
+            index: frame_index(&ends, playback, delta),
             ..frame
         })
         .into_any_element()
@@ -80,12 +83,27 @@ fn shown_for(delay: Duration) -> Duration {
     }
 }
 
-/// The frame shown `delta` of the way through `loops` loops of frames ending at `ends`.
-fn frame_index(ends: &[Duration], loops: u32, delta: f32) -> usize {
+/// How long `playback` of frames that loop every `period` runs: one loop at a time for
+/// [`Playback::Forever`].
+fn play_length(period: Duration, playback: Playback) -> Duration {
+    match playback {
+        Playback::Forever => period,
+        Playback::Times(times) => period * times.max(1),
+        Playback::For(length) => length,
+    }
+}
+
+/// The frame shown `delta` of the way through `playback` of frames ending at `ends`. A play
+/// that ends rests on the first frame.
+fn frame_index(ends: &[Duration], playback: Playback, delta: f32) -> usize {
     let Some(period) = ends.last().filter(|period| !period.is_zero()) else {
         return 0;
     };
-    let elapsed = period.mul_f64(f64::from(delta.clamp(0., 1.)) * f64::from(loops));
+    let delta = delta.clamp(0., 1.);
+    if delta >= 1. && playback != Playback::Forever {
+        return 0;
+    }
+    let elapsed = play_length(*period, playback).mul_f64(f64::from(delta));
     let into_loop = Duration::from_nanos((elapsed.as_nanos() % period.as_nanos()) as u64);
     ends.partition_point(|end| *end <= into_loop)
         .min(ends.len() - 1)
@@ -118,7 +136,7 @@ impl RenderOnce for Frame {
 mod tests {
     use std::time::Duration;
 
-    use super::{frame_index, shown_for};
+    use super::{Playback, frame_index, shown_for};
 
     fn ms(values: &[u64]) -> Vec<Duration> {
         values.iter().copied().map(Duration::from_millis).collect()
@@ -136,7 +154,7 @@ mod tests {
     #[test]
     fn each_frame_shows_for_its_delay_and_the_loop_wraps() {
         let ends = ms(&[10, 20, 40]);
-        let at = |elapsed_ms: f32| frame_index(&ends, 1, elapsed_ms / 40.);
+        let at = |elapsed_ms: f32| frame_index(&ends, Playback::Forever, elapsed_ms / 40.);
         assert_eq!(
             [at(0.), at(9.), at(10.), at(19.), at(20.), at(39.)],
             [0, 0, 1, 1, 2, 2]
@@ -147,18 +165,40 @@ mod tests {
     #[test]
     fn a_counted_play_runs_every_loop_and_rests_on_the_first_frame() {
         let ends = ms(&[10, 20, 30]);
+        let three = Playback::Times(3);
         assert_eq!(
-            frame_index(&ends, 3, 0.5),
+            frame_index(&ends, three, 0.5),
             1,
             "halfway is 45 ms: the second frame"
         );
-        assert_eq!(frame_index(&ends, 3, 0.99), 2);
-        assert_eq!(frame_index(&ends, 3, 1.), 0);
+        assert_eq!(frame_index(&ends, three, 0.99), 2);
+        assert_eq!(frame_index(&ends, three, 1.), 0);
+    }
+
+    #[test]
+    fn a_timed_play_loops_until_its_time_is_up_and_rests_on_the_first_frame() {
+        let ends = ms(&[10, 20, 40]);
+        let ten_loops_and_a_half = Playback::For(Duration::from_millis(420));
+        assert_eq!(
+            frame_index(&ends, ten_loops_and_a_half, 0.5),
+            1,
+            "210 ms is 10 ms into the sixth loop"
+        );
+        assert_eq!(
+            frame_index(&ends, ten_loops_and_a_half, 0.55),
+            2,
+            "231 ms is 31 ms into the sixth loop"
+        );
+        assert_eq!(
+            frame_index(&ends, ten_loops_and_a_half, 1.),
+            0,
+            "cut in the middle of a loop, it still rests on the first frame"
+        );
     }
 
     #[test]
     fn a_still_or_empty_image_has_only_its_first_frame() {
-        assert_eq!(frame_index(&[], 1, 0.5), 0);
-        assert_eq!(frame_index(&ms(&[0]), 1, 0.5), 0);
+        assert_eq!(frame_index(&[], Playback::Forever, 0.5), 0);
+        assert_eq!(frame_index(&ms(&[0]), Playback::Forever, 0.5), 0);
     }
 }
