@@ -5,6 +5,23 @@ const META_KEY: &str = "emoji_recent";
 const TEAMS_QUICK_REACTIONS: [&str; 6] = ["👍", "❤️", "😆", "😮", "😢", "😡"];
 const COUNT_SEPARATOR: char = '\t';
 
+/// The recent entry of a pick: an emoticon picked by its id keeps the id, written as Teams
+/// writes an emoticon in text (`(stingray)`); anything else is its glyph or custom emoji key.
+pub fn recent_key(glyph: &str, id: Option<&str>) -> String {
+    match id {
+        Some(id) => format!("({})", crate::emoticons::base_id(id)),
+        None => glyph.to_owned(),
+    }
+}
+
+/// The emoticon id of an entry [`recent_key`] made for a pick by id.
+pub fn picked_id(entry: &str) -> Option<&str> {
+    entry
+        .strip_prefix('(')?
+        .strip_suffix(')')
+        .filter(|id| !id.is_empty())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Entry {
     glyph: String,
@@ -75,20 +92,37 @@ impl Recent {
         self.reaction_glyphs(&[])
     }
 
-    /// Drop keys removed from the current (sorted) catalog, including ones from an earlier sync.
+    /// Glyphs and custom emoji keys; picks by emoticon id are only for the emoji picker.
     pub fn reaction_glyphs(&self, custom: &[String]) -> Vec<String> {
+        self.picker_entries(custom)
+            .into_iter()
+            .filter(|entry| picked_id(entry).is_none())
+            .collect()
+    }
+
+    /// Everything the emoji picker lists as recent, picks by emoticon id included. Drops keys
+    /// removed from the current (sorted) catalog, including ones from an earlier sync.
+    pub fn picker_entries(&self, custom: &[String]) -> Vec<String> {
         self.0
             .iter()
             .filter(|entry| {
                 chatsvc::custom_emoji(&entry.glyph).is_none()
                     || custom.binary_search(&entry.glyph).is_ok()
             })
+            // An emoticon the catalog no longer has.
+            .filter(|entry| {
+                picked_id(&entry.glyph).is_none_or(|id| crate::emoticons::by_id(id).is_some())
+            })
             .map(|entry| entry.glyph.clone())
             .collect()
     }
 
     pub fn most_used(&self, count: usize) -> Vec<String> {
-        let mut ranked: Vec<&Entry> = self.0.iter().collect();
+        let mut ranked: Vec<&Entry> = self
+            .0
+            .iter()
+            .filter(|entry| picked_id(&entry.glyph).is_none())
+            .collect();
         ranked.sort_by_key(|entry| std::cmp::Reverse(entry.uses));
         ranked
             .into_iter()
@@ -126,7 +160,26 @@ impl Recent {
 
 #[cfg(test)]
 mod tests {
-    use super::{LIMIT, Recent};
+    use super::{LIMIT, Recent, picked_id, recent_key};
+
+    #[test]
+    fn a_pick_by_id_stays_that_emoticon_for_the_picker_only() {
+        let stingray = recent_key("\u{1F642}", Some("stingray"));
+        assert_eq!(stingray, "(stingray)");
+        assert_eq!(recent_key("(support)", Some("support-tone3")), "(support)");
+        assert_eq!(recent_key("\u{1F642}", None), "\u{1F642}");
+        assert_eq!(picked_id(&stingray), Some("stingray"));
+        assert_eq!(picked_id("\u{1F642}"), None);
+        let mut recent = Recent::parse("\u{1F642}");
+        recent.push(&stingray);
+        let recent = Recent::parse(&recent.serialize());
+        assert_eq!(recent.picker_entries(&[]), ["(stingray)", "\u{1F642}"]);
+        assert_eq!(recent.glyphs(), ["\u{1F642}"]);
+        assert_eq!(recent.most_used(2), ["\u{1F642}"]);
+        let mut gone = Recent::parse("");
+        gone.push("(no-such-emoticon)");
+        assert!(gone.picker_entries(&[]).is_empty());
+    }
 
     #[test]
     fn starts_with_the_teams_quick_reactions() {

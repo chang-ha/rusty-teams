@@ -1900,17 +1900,17 @@ fun_picker:
   popular: Beliebt
   recent: Zuletzt verwendet
   custom: Benutzerdefiniert
-  all_emojis: Alle Emojis
+  custom_tab: Emoji Ihrer Organisation
   category:
-    smileys: Smileys und Emotionen
-    people: Menschen und Körper
-    animals: Tiere und Natur
-    food: Essen und Trinken
+    smileys: Smileys
+    hands: Handgesten
+    people: Menschen
+    animals: Tiere
+    food: Essen
     travel: Reisen und Orte
-    activities: Aktivitäten
     objects: Objekte
+    activities: Aktivitäten
     symbols: Symbole
-    flags: Flaggen
   search_emoji: Emoji suchen
   search_gifs: GIFs suchen
   search_stickers: Sticker suchen

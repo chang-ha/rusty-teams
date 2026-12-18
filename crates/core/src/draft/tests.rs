@@ -39,6 +39,26 @@ fn custom_emoji_survive_edits_and_round_trip_as_inline_objects() {
 }
 
 #[test]
+fn a_picked_emoticon_carries_its_id_to_the_html_and_stays_an_object() {
+    let mut draft = Draft::plain("a ");
+    let end = draft.replace_with_emoticon(2..2, "\u{1F642}", "stingray");
+    let end = draft.replace_with_emoticon(end..end, "\u{1F642}", "stingray");
+    draft.replace(end..end, "b");
+    assert_eq!(
+        draft.to_html(),
+        "a <span data-emoticon=\"stingray\">\u{1F642}</span><span data-emoticon=\"stingray\">\u{1F642}</span>b",
+        "two picks stay two, typing after them is plain text"
+    );
+    draft.clear_formatting(0..draft.text().len());
+    assert_eq!(draft.to_html().matches("data-emoticon").count(), 2);
+    draft.toggle(0..draft.text().len(), MarkKind::Code);
+    assert!(
+        !draft.to_html().contains("data-emoticon"),
+        "code keeps the glyphs"
+    );
+}
+
+#[test]
 fn custom_emoji_edits_recover_the_hosted_ams_object_but_never_guess_an_id() {
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD;
@@ -76,6 +96,43 @@ fn custom_emoji_edits_recover_the_hosted_ams_object_but_never_guess_an_id() {
         r#"<img itemtype="http://schema.skype.com/CustomEmoji" itemid="cat;demo-cat" alt="different" src="https://example.com/image">"#,
     ));
     assert!(explicit.to_html().contains(r#"itemid="cat;demo-cat""#));
+}
+
+#[test]
+fn markdown_mode_keeps_each_picked_emoticon_and_the_typed_glyph_apart() {
+    let mut draft = Draft::plain("**hi** \u{1F642} ");
+    let end = draft.text().len();
+    let end = draft.replace_with_emoticon(end..end, "\u{1F642}", "stingray");
+    draft.replace(end..end, " `");
+    let end = draft.text().len();
+    let end = draft.replace_with_emoticon(end..end, "(oreo)", "oreo");
+    draft.replace(end..end, "`");
+    let draft = draft.into_markdown();
+    assert_eq!(draft.text(), "hi \u{1F642} \u{1F642} (oreo)");
+    assert_eq!(
+        draft.to_html(),
+        "<b>hi</b> \u{1F642} <span data-emoticon=\"stingray\">\u{1F642}</span> <code>(oreo)</code>",
+        "the typed glyph stays plain, the pick keeps its id, code keeps the text"
+    );
+    assert!(
+        draft.custom_emojis().next().is_none(),
+        "no stand-in object is left"
+    );
+}
+
+#[test]
+fn markdown_mode_keeps_a_picked_emoticon_in_a_table_cell() {
+    let mut draft = Draft::plain("| a | b |\n|---|---|\n| x | ");
+    let end = draft.text().len();
+    let end = draft.replace_with_emoticon(end..end, "\u{1F642}", "stingray");
+    draft.replace(end..end, " |");
+    let draft = draft.into_markdown();
+    let html = draft.to_html();
+    assert!(
+        html.contains("<span data-emoticon=\"stingray\">\u{1F642}</span>"),
+        "{html}"
+    );
+    assert!(!draft.plain_text().contains(CUSTOM_EMOJI_MARK));
 }
 
 #[test]

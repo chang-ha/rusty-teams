@@ -155,7 +155,7 @@ pub use draft::{
     LineKind, MAX_DEPTH, MAX_INDENT, Mark, MarkKind, OBJECT_MARK, PastedHtml, RULE_MARK, SizeStep,
     TypingStyle, changed_span, has_markdown, link_url, map_offset, reverse_edits,
 };
-pub use emoticon_tags::{EmoticonTag, emoticon_tags};
+pub use emoticon_tags::{EmoticonTag, emoticon_tags, without_emoticon_hints};
 pub use engine::{Delta, Me, SidebarSummary, SyncConfig, SyncEngine};
 pub use error::{Error, Result};
 pub use events::CoreEvent;

@@ -1900,17 +1900,17 @@ fun_picker:
   popular: Popüler
   recent: Son kullanılanlar
   custom: Özel
-  all_emojis: Tüm emojiler
+  custom_tab: Kuruluşunuzun emojisi
   category:
-    smileys: İfadeler ve duygular
-    people: İnsanlar ve vücut
-    animals: Hayvanlar ve doğa
-    food: Yiyecek ve içecek
+    smileys: Yüzler
+    hands: El hareketleri
+    people: Kişiler
+    animals: Hayvanlar
+    food: Yiyecek
     travel: Seyahat ve yerler
-    activities: Etkinlikler
     objects: Nesneler
+    activities: Etkinlikler
     symbols: Semboller
-    flags: Bayraklar
   search_emoji: Emoji ara
   search_gifs: GIF ara
   search_stickers: Çıkartma ara

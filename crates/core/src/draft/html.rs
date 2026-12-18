@@ -15,7 +15,29 @@ use crate::markdown::escape_html;
 use crate::mentions::MentionInput;
 use crate::spans::{FontSize, Span, pasted_html_to_spans};
 use crate::stored::MentionInfo;
-use crate::table::{TABLE_MARK, Table, markdown_table};
+use crate::table::{Cell, TABLE_MARK, Table, markdown_table};
+
+/// Key of the stand-in object a picked emoticon is while `into_markdown` parses, never a
+/// catalog key.
+const PICKED_EMOTICON: &str = "\u{0}picked-emoticon:";
+
+/// Turns the stand-ins of `picked` back into their glyphs, each marked with its id. Whether
+/// there were any.
+fn restore_picked(draft: &mut Draft, picked: &[(Range<usize>, String, String)]) -> bool {
+    let mut objects: Vec<(Range<usize>, &(Range<usize>, String, String))> = draft
+        .custom_emojis()
+        .filter_map(|(range, key)| {
+            let index: usize = key.strip_prefix(PICKED_EMOTICON)?.parse().ok()?;
+            Some((range, picked.get(index)?))
+        })
+        .collect();
+    objects.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
+    let restored = !objects.is_empty();
+    for (range, (_, glyph, id)) in objects {
+        draft.replace_with_emoticon(range, glyph, id);
+    }
+    restored
+}
 
 /// The official client sends a link whose text is its own URL with the text cut to this many
 /// characters, the last one an ellipsis; the full URL stays in `href` and `title`.
@@ -179,9 +201,14 @@ pub(super) fn inline_html_exact(content: &str, marks: &[Mark], titled: &[String]
             .collect();
         // An emoji is an object, not a continuing format, even next to an identical one.
         let mut custom = None;
+        let mut emoticon = None;
         active.retain(|kind| match kind {
             MarkKind::CustomEmoji(key) => {
                 custom = Some(key.as_str());
+                false
+            }
+            MarkKind::Emoticon(id) => {
+                emoticon = Some(id.as_str());
                 false
             }
             _ => true,
@@ -213,6 +240,8 @@ pub(super) fn inline_html_exact(content: &str, marks: &[Mark], titled: &[String]
             html.push_str(&escape_html(&format!(":{}:", emoji.name)));
         } else if let Some(key) = custom {
             html.push_str(&crate::emoticon_tags::custom_span(key));
+        } else if let Some(id) = emoticon.filter(|_| !active.contains(&&MarkKind::Code)) {
+            html.push_str(&crate::emoticon_tags::emoticon_hint(id, &content[segment]));
         } else {
             html.push_str(&escape_html(&content[segment]));
         }
@@ -830,6 +859,46 @@ impl Draft {
     }
 
     pub fn into_markdown(self) -> Draft {
+        // A picked emoticon crosses the parse as an object, as custom emoji do: the parse keeps
+        // objects in reading order but would keep only the glyph of an emoticon.
+        let mut draft = self;
+        let mut picked: Vec<(Range<usize>, String, String)> = draft
+            .marks
+            .iter()
+            .filter_map(|mark| match &mark.kind {
+                MarkKind::Emoticon(id) => Some((
+                    mark.range.clone(),
+                    draft.text[mark.range.clone()].to_owned(),
+                    id.clone(),
+                )),
+                _ => None,
+            })
+            .collect();
+        picked.sort_by_key(|(range, ..)| std::cmp::Reverse(range.start));
+        for (index, (range, ..)) in picked.iter().enumerate() {
+            draft.replace_with_custom_emoji(range.clone(), &format!("{PICKED_EMOTICON}{index}"));
+        }
+        let mut converted = draft.custom_emoji_into_markdown();
+        restore_picked(&mut converted, &picked);
+        // A table cell keeps its own text and marks.
+        for kind in &mut converted.lines {
+            let LineKind::Table(table) = kind else {
+                continue;
+            };
+            for row in 0..table.row_count() {
+                for column in 0..table.column_count() {
+                    let cell = Cell::new(row, column);
+                    let mut cell_draft = table.cell_draft(cell);
+                    if restore_picked(&mut cell_draft, &picked) {
+                        table.set_cell_draft(cell, &cell_draft);
+                    }
+                }
+            }
+        }
+        converted
+    }
+
+    fn custom_emoji_into_markdown(self) -> Draft {
         let mut emoji: Vec<_> = self.custom_emojis().collect();
         if emoji.is_empty() {
             return Self::from_markdown(self.text());

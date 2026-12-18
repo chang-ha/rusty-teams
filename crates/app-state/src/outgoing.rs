@@ -119,10 +119,9 @@ impl Outgoing {
                 None => {}
             }
         }
-        link_code_blocks(&teams_core::emoticon_tags(
-            &html,
-            crate::emoticons::send_tag,
-        ))
+        link_code_blocks(&teams_core::emoticon_tags(&html, |glyph, id| {
+            crate::emoticons::send_tag_for(id, glyph)
+        }))
     }
 
     pub fn has_attachments(&self) -> bool {

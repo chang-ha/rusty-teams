@@ -1900,7 +1900,17 @@ fun_picker:
   popular: Obľúbené
   recent: Nedávno použité
   custom: Vlastné
-  all_emojis: Všetky emoji
+  custom_tab: Emoji vašej organizácie
+  category:
+    smileys: "Smajlíci"
+    hands: "Gestá rúk"
+    people: "Ľudia"
+    animals: "Zvieratá"
+    food: "Jedlo"
+    travel: "Cestovanie a miesta"
+    objects: "Predmety"
+    activities: "Aktivity"
+    symbols: "Symboly"
   search_emoji: Hľadať emoji
   search_gifs: Hľadať GIF-y
   search_stickers: Hľadať nálepky

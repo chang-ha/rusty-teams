@@ -1,5 +1,6 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use chrono::{Local, Utc};
 use gpui_kit::assets::IconName;
@@ -20,6 +21,7 @@ use super::activity_panel::ActivityPanel;
 use super::avatar::{spec_avatar, team_avatar, with_presence};
 use super::channel_admin_dialogs::{confirm_delete_channel, open_edit_channel_dialog};
 use super::chat_menu::{ChatMenuTarget, MenuContext, chat_menu};
+use super::chat_typing::{ChatTypingMeasure, ChatTypingPulse, sidebar_origin, typing_slot};
 use super::create_channel_dialog::open_create_channel_dialog;
 use super::last_views::LastViews;
 use super::scroll_edge::{scroll_offset, with_top_edge};
@@ -393,6 +395,8 @@ pub struct SidebarView {
     revealed_channel_teams: HashSet<String>,
     hidden_teams_open: bool,
     chats_scroll: ScrollHandle,
+    typing_measure: Rc<ChatTypingMeasure>,
+    typing_pulse: Entity<ChatTypingPulse>,
     older_chats_trigger_top: Cell<Option<f32>>,
     older_chats_seen: Cell<(bool, bool)>,
     section_ids: RefCell<Vec<String>>,
@@ -503,6 +507,11 @@ impl SidebarView {
             SidebarTab::Chats
         };
         let collapsed_teams = load_collapsed_teams(&state.read(cx).store);
+        let typing_measure = Rc::new(ChatTypingMeasure::default());
+        let typing_pulse = cx.new({
+            let typing_measure = typing_measure.clone();
+            |_| ChatTypingPulse::new(typing_measure)
+        });
         let activity = activity_panel.read(cx).activity();
         let activity_observation = cx.observe(&activity, |view, _, cx| {
             if view
@@ -521,6 +530,8 @@ impl SidebarView {
             revealed_channel_teams: HashSet::new(),
             hidden_teams_open: false,
             chats_scroll: ScrollHandle::new(),
+            typing_measure,
+            typing_pulse,
             older_chats_trigger_top: Cell::new(None),
             older_chats_seen: Cell::new((false, false)),
             section_ids: RefCell::new(Vec::new()),
@@ -1199,6 +1210,18 @@ impl SidebarView {
                         .child(div().truncate().child(proposal_label(agent))),
                 ),
                 (None, Some(local)) => Some(local_preview_row(local, preview_color)),
+                (None, None) if matches!(item.preview, Preview::Typing(_)) => Some(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .items_center()
+                        .child(typing_slot(
+                            &self.typing_measure,
+                            &self.typing_pulse,
+                            &self.chats_scroll,
+                            &item.id,
+                        )),
+                ),
                 (None, None) => preview_text(&item.preview).map(|(text, italic)| {
                     h_flex()
                         .flex_1()
@@ -2446,6 +2469,7 @@ impl ChannelWindow {
 
 impl Render for SidebarView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.typing_measure.start_render(&self.typing_pulse, window);
         let window_height = f32::from(window.viewport_size().height);
         let body = match self.tab {
             SidebarTab::Activity => self.activity_panel.clone().into_any_element(),
@@ -2485,15 +2509,34 @@ impl Render for SidebarView {
         };
         v_flex()
             .debug_selector(|| "shell/islands/sidebar".into())
+            .relative()
             .w_full()
             .h_full()
             .flex_none()
             .bg(theme::surface())
             .rounded(px(10.))
             .overflow_hidden()
+            .child(sidebar_origin(&self.typing_measure))
             .children(header)
             .child(body)
     }
+}
+
+/// The sidebar with the typing dots of its chat rows painted beside it: their
+/// animation notifies [`ChatTypingPulse`], so the cached list stays on screen.
+pub(crate) fn hosted_sidebar(
+    sidebar: Entity<SidebarView>,
+    width: f32,
+    cx: &App,
+) -> impl IntoElement {
+    let pulse = sidebar.read(cx).typing_pulse.clone();
+    div()
+        .relative()
+        .w(px(width))
+        .h_full()
+        .flex_none()
+        .child(sidebar.cached(StyleRefinement::default().w(px(width)).h_full().flex_none()))
+        .child(pulse)
 }
 
 #[cfg(test)]

@@ -352,6 +352,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tray-icon",
+ "unicode-segmentation",
  "url",
  "wayland-client",
  "wayland-protocols",

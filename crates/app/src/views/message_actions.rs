@@ -12,7 +12,9 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::reaction_picker::{DoneHandler, Offer, PickHandler, ReactionPicker};
+use super::reaction_picker::{
+    DoneHandler, Offer, PickHandler, ReactionPicker, popover_open_change,
+};
 use super::toolbar_placement::{HoverChange, TOOLBAR_HEIGHT, toolbar_slot};
 use super::widgets::{icon, symbol};
 use crate::emoticons::emoji_presentation;
@@ -152,15 +154,13 @@ fn picker_popover(
         pin,
         offer,
     } = adder;
-    let picker_reset = picker.clone();
+    let open_change = popover_open_change(picker.clone());
     Popover::new(element_id(prefix, &key))
         .anchor(anchor)
         .trigger(trigger)
         .on_open_change(move |open, window, cx| {
             pin(*open, window, cx);
-            if *open {
-                picker_reset.update(cx, |picker, cx| picker.reset(window, cx));
-            }
+            open_change(open, window, cx);
         })
         .content(move |_, _, cx| {
             let popover = cx.entity().downgrade();

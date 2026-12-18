@@ -1900,17 +1900,17 @@ fun_picker:
   popular: Популярні
   recent: Нещодавно використані
   custom: "Власні"
-  all_emojis: Усі емодзі
+  custom_tab: Емодзі вашої організації
   category:
-    smileys: Смайлики та емоції
-    people: Люди та тіло
-    animals: Тварини та природа
-    food: Їжа та напої
-    travel: Подорожі та місця
-    activities: Активність
-    objects: Об’єкти
+    smileys: Смайлики
+    hands: Жести руками
+    people: Люди
+    animals: Тварини
+    food: Їжа
+    travel: Туризм і подорожі
+    objects: Предмети
+    activities: Дії
     symbols: Символи
-    flags: Прапори
   search_emoji: Пошук емодзі
   search_gifs: Пошук GIF
   search_stickers: Пошук стікерів

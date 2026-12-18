@@ -14,6 +14,16 @@ impl Draft {
         end
     }
 
+    /// Puts `glyph` in place of `range` as the emoticon `id`: the id goes with the glyph to
+    /// the send. Returns the end of the glyph.
+    pub fn replace_with_emoticon(&mut self, range: Range<usize>, glyph: &str, id: &str) -> usize {
+        let start = range.start;
+        let end = start + glyph.len();
+        self.replace(range, glyph);
+        self.add_mark(start..end, MarkKind::Emoticon(id.to_owned()));
+        end
+    }
+
     pub fn custom_emojis(&self) -> impl Iterator<Item = (Range<usize>, &str)> {
         self.marks.iter().filter_map(|mark| match &mark.kind {
             MarkKind::CustomEmoji(key) => Some((mark.range.clone(), key.as_str())),
@@ -123,8 +133,10 @@ impl Draft {
             .marks
             .iter()
             .filter(|mark| {
-                !matches!(mark.kind, MarkKind::Link(_) | MarkKind::CustomEmoji(_))
-                    && overlaps(&mark.range, &range)
+                !matches!(
+                    mark.kind,
+                    MarkKind::Link(_) | MarkKind::CustomEmoji(_) | MarkKind::Emoticon(_)
+                ) && overlaps(&mark.range, &range)
             })
             .map(|mark| mark.kind.clone())
             .collect();
@@ -183,7 +195,7 @@ impl Draft {
             .marks
             .iter()
             .filter(|mark| {
-                if matches!(mark.kind, MarkKind::CustomEmoji(_)) {
+                if matches!(mark.kind, MarkKind::CustomEmoji(_) | MarkKind::Emoticon(_)) {
                     return false;
                 }
                 let range = &mark.range;
@@ -307,7 +319,10 @@ impl Draft {
                 Some(last)
                     if last.kind == mark.kind
                         && mark.range.start <= last.range.end
-                        && !matches!(mark.kind, MarkKind::CustomEmoji(_)) =>
+                        && !matches!(
+                            mark.kind,
+                            MarkKind::CustomEmoji(_) | MarkKind::Emoticon(_)
+                        ) =>
                 {
                     last.range.end = last.range.end.max(mark.range.end);
                 }

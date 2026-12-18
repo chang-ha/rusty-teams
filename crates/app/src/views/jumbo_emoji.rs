@@ -1,4 +1,6 @@
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+use std::path::PathBuf;
 use std::time::Instant;
 
 use gpui_kit::component::h_flex;
@@ -6,6 +8,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use teams_core::JumboEmoji;
 
+use super::frame_sheet::{Playback, frame_sheet, play_duration, still_frame};
+use super::image_memory::load_path;
 use crate::emoticons::{self, StripLoader};
 use crate::theme;
 
@@ -117,6 +121,61 @@ impl RenderOnce for JumboEmoticon {
     }
 }
 
+/// A big organisation's emoji plays like a big Teams emoticon: once when it first shows, and
+/// again under the pointer. Its name stands in until its picture has loaded.
+#[derive(IntoElement)]
+struct JumboCustom {
+    id: ElementId,
+    name: String,
+    path: Option<PathBuf>,
+}
+
+impl RenderOnce for JumboCustom {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Some(image) = self.path.and_then(|path| load_path(path, window, cx)) else {
+            return div()
+                .h(px(EMOTICON_SIZE))
+                .flex()
+                .items_center()
+                .text_size(px(12.))
+                .text_color(theme::text())
+                .child(format!(":{}:", self.name))
+                .into_any_element();
+        };
+        let now = Instant::now();
+        let started = play_start(&self.id, window.is_window_active(), now, cx)
+            .filter(|started| now.duration_since(*started) < play_duration(&image));
+        let picture = match started {
+            Some(started) => {
+                // A fresh element per play, so a replay starts at the first frame.
+                let mut hasher = DefaultHasher::new();
+                started.hash(&mut hasher);
+                let play =
+                    ElementId::Name(format!("{}-play-{:x}", self.id, hasher.finish()).into());
+                frame_sheet(play, image, Playback::Times(1))
+            }
+            None => still_frame(image),
+        };
+        div()
+            .id(self.id.clone())
+            .size(px(EMOTICON_SIZE))
+            .flex_none()
+            .on_hover({
+                let id = self.id;
+                move |hovered, window, cx| {
+                    if *hovered {
+                        cx.default_global::<PlayedEmoticons>()
+                            .0
+                            .insert(id.clone(), Instant::now());
+                        window.refresh();
+                    }
+                }
+            })
+            .child(picture)
+            .into_any_element()
+    }
+}
+
 pub fn jumbo_row(
     message_key: &str,
     jumbo: &[JumboEmoji],
@@ -132,15 +191,19 @@ pub fn jumbo_row(
         .gap(px(EMOTICON_GAP))
         .when(own, |row| row.justify_end())
         .children(jumbo.iter().enumerate().map(|(index, emoji)| {
-            if let Some(key) = emoji
-                .id
-                .as_deref()
-                .filter(|key| chatsvc::custom_emoji(key).is_some())
-            {
-                return super::emoji_popup::custom_image(key, directory, EMOTICON_SIZE);
+            let id = ElementId::Name(format!("jumbo-{message_key}-{index}").into());
+            if let Some(custom) = emoji.id.as_deref().and_then(chatsvc::custom_emoji) {
+                return JumboCustom {
+                    id,
+                    name: custom.name.to_owned(),
+                    path: directory
+                        .image(&custom.image_url())
+                        .map(|image| image.path.clone()),
+                }
+                .into_any_element();
             }
             JumboEmoticon {
-                id: ElementId::Name(format!("jumbo-{message_key}-{index}").into()),
+                id,
                 emoji: emoji.clone(),
             }
             .into_any_element()

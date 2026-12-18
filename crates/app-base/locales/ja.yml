@@ -1817,7 +1817,16 @@ fun_picker:
   popular: 人気
   recent: 最近使用したもの
   custom: カスタム
-  all_emojis: すべての絵文字
+  category:
+    smileys: スマイル
+    hands: 手ぶり
+    people: 人
+    animals: 動物
+    food: 食べ物
+    travel: 旅行および場所
+    objects: 物
+    activities: アクティビティ
+    symbols: シンボル
   search_emoji: 絵文字を検索
   search_gifs: GIF を検索
   search_stickers: ステッカーを検索
