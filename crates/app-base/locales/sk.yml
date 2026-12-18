@@ -1900,7 +1900,6 @@ fun_picker:
   popular: Obľúbené
   recent: Nedávno použité
   custom: Vlastné
-  all_emojis: Všetky emoji
   custom_tab: Emoji vašej organizácie
   category:
     smileys: "Smajlíci"
@@ -1912,7 +1911,6 @@ fun_picker:
     objects: "Predmety"
     activities: "Aktivity"
     symbols: "Symboly"
-    flags: "Vlajky"
   search_emoji: Hľadať emoji
   search_gifs: Hľadať GIF-y
   search_stickers: Hľadať nálepky

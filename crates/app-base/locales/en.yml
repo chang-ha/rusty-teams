@@ -1900,7 +1900,6 @@ fun_picker:
   popular: Popular
   recent: Recently used
   custom: Custom
-  all_emojis: All emojis
   custom_tab: Your org's emoji
   category:
     smileys: Smilies
@@ -1912,7 +1911,6 @@ fun_picker:
     objects: Objects
     activities: Activities
     symbols: Symbols
-    flags: Flags
   search_emoji: Search emoji
   search_gifs: Search GIFs
   search_stickers: Search stickers

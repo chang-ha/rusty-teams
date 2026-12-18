@@ -55,6 +55,7 @@ pub mod conversation;
 pub mod create_channel_dialog;
 pub mod customize_reactions;
 pub mod dialog_overlay;
+pub mod emoji_grid;
 pub mod emoji_popup;
 pub mod find_panel;
 pub mod format_toolbar;

@@ -1900,7 +1900,6 @@ fun_picker:
   popular: Popularne
   recent: Ostatnio używane
   custom: Niestandardowe
-  all_emojis: Wszystkie emoji
   custom_tab: Emoji Twojej organizacji
   category:
     smileys: "Buźki"
@@ -1912,7 +1911,6 @@ fun_picker:
     objects: "Przedmioty"
     activities: "Działania"
     symbols: "Symbole"
-    flags: "Flagi"
   search_emoji: Szukaj emoji
   search_gifs: Szukaj GIF-ów
   search_stickers: Szukaj naklejek

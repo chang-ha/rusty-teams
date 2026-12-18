@@ -1900,7 +1900,6 @@ fun_picker:
   popular: 熱門
   recent: 最近使用
   custom: 自訂
-  all_emojis: 所有表情符號
   custom_tab: 貴組織的表情圖示
   category:
     smileys: 表情符號
@@ -1912,7 +1911,6 @@ fun_picker:
     objects: 生活用品
     activities: 活動
     symbols: 符號
-    flags: 旗幟
   search_emoji: 搜尋表情符號
   search_gifs: 搜尋 GIF
   search_stickers: 搜尋貼圖

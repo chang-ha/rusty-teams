@@ -1900,7 +1900,6 @@ fun_picker:
   popular: Popüler
   recent: Son kullanılanlar
   custom: Özel
-  all_emojis: Tüm emojiler
   custom_tab: Kuruluşunuzun emojisi
   category:
     smileys: Yüzler
@@ -1912,7 +1911,6 @@ fun_picker:
     objects: Nesneler
     activities: Etkinlikler
     symbols: Semboller
-    flags: Bayraklar
   search_emoji: Emoji ara
   search_gifs: GIF ara
   search_stickers: Çıkartma ara

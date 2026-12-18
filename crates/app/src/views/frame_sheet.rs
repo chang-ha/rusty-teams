@@ -16,8 +16,8 @@ pub enum Playback {
     Times(u32),
 }
 
-/// The frames of `image`, each for its own delay, filling the element. An element with a new
-/// `id` starts at the first frame.
+/// The frames of `image`, each for its own delay, fitted into the element. An element with a
+/// new `id` starts at the first frame.
 pub fn frame_sheet(
     id: impl Into<ElementId>,
     image: Arc<RenderImage>,
@@ -56,6 +56,16 @@ pub fn frame_sheet(
         .into_any_element()
 }
 
+/// The first frame of `image`, fitted into the element: what a [`frame_sheet`] rests on.
+pub fn still_frame(image: Arc<RenderImage>) -> AnyElement {
+    Frame { image, index: 0 }.into_any_element()
+}
+
+/// How long one loop of `image`'s frames lasts.
+pub fn play_duration(image: &RenderImage) -> Duration {
+    frame_ends(image).last().copied().unwrap_or_default()
+}
+
 /// When each frame ends, from the start of a loop.
 fn frame_ends(image: &RenderImage) -> Vec<Duration> {
     (0..image.frame_count())
@@ -89,8 +99,10 @@ impl RenderOnce for Frame {
         canvas(
             |_, _, _| {},
             move |bounds, _, window, _| {
+                // A picture that is not square, such as an organisation's emoji, keeps its shape.
+                let fitted = ObjectFit::Contain.get_bounds(bounds, image.size(index));
                 window
-                    .paint_image(bounds, bounds, Corners::default(), image, index, false)
+                    .paint_image(bounds, fitted, Corners::default(), image, index, false)
                     .ok();
             },
         )

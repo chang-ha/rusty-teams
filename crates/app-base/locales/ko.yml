@@ -1900,7 +1900,6 @@ fun_picker:
   popular: "인기 항목"
   recent: "최근"
   custom: "사용자 지정"
-  all_emojis: "모든 이모지"
   custom_tab: "조직의 이모지"
   category:
     smileys: "스마일"
@@ -1912,7 +1911,6 @@ fun_picker:
     objects: "사물"
     activities: "활동"
     symbols: "기호"
-    flags: "깃발"
   search_emoji: "이모지 검색"
   search_gifs: "GIF 검색"
   search_stickers: "스티커 검색"

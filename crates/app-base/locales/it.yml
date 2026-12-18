@@ -1900,7 +1900,6 @@ fun_picker:
   popular: Popolari
   recent: Usati di recente
   custom: Personalizzati
-  all_emojis: Tutte le emoji
   custom_tab: "Emoji dell'organizzazione"
   category:
     smileys: "Faccine"
@@ -1912,7 +1911,6 @@ fun_picker:
     objects: "Oggetti"
     activities: "Attività"
     symbols: "Simboli"
-    flags: "Bandiere"
   search_emoji: Cerca emoji
   search_gifs: Cerca GIF
   search_stickers: Cerca adesivi

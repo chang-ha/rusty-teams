@@ -1900,7 +1900,6 @@ fun_picker:
   popular: Популярні
   recent: Нещодавно використані
   custom: "Власні"
-  all_emojis: Усі емодзі
   custom_tab: Емодзі вашої організації
   category:
     smileys: Смайлики
@@ -1912,7 +1911,6 @@ fun_picker:
     objects: Предмети
     activities: Дії
     symbols: Символи
-    flags: Прапори
   search_emoji: Пошук емодзі
   search_gifs: Пошук GIF
   search_stickers: Пошук стікерів
