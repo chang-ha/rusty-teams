@@ -99,6 +99,28 @@ fn custom_emoji_edits_recover_the_hosted_ams_object_but_never_guess_an_id() {
 }
 
 #[test]
+fn markdown_mode_keeps_each_picked_emoticon_and_the_typed_glyph_apart() {
+    let mut draft = Draft::plain("**hi** \u{1F642} ");
+    let end = draft.text().len();
+    let end = draft.replace_with_emoticon(end..end, "\u{1F642}", "stingray");
+    draft.replace(end..end, " `");
+    let end = draft.text().len();
+    let end = draft.replace_with_emoticon(end..end, "(oreo)", "oreo");
+    draft.replace(end..end, "`");
+    let draft = draft.into_markdown();
+    assert_eq!(draft.text(), "hi \u{1F642} \u{1F642} (oreo)");
+    assert_eq!(
+        draft.to_html(),
+        "<b>hi</b> \u{1F642} <span data-emoticon=\"stingray\">\u{1F642}</span> <code>(oreo)</code>",
+        "the typed glyph stays plain, the pick keeps its id, code keeps the text"
+    );
+    assert!(
+        draft.custom_emojis().next().is_none(),
+        "no stand-in object is left"
+    );
+}
+
+#[test]
 fn custom_emoji_in_inline_code_are_escaped_shortcodes() {
     let mut draft = Draft::plain("type ");
     let end = draft.replace_with_custom_emoji(5..5, "a&b;demo-code");

@@ -45,6 +45,32 @@ struct SharedImages(Entity<BoundedImages>);
 
 impl Global for SharedImages {}
 
+/// Hands over an image drawn without [`bounded`], such as an animation strip that stopped
+/// playing: the sweep drops its texture once no window can show it any more, as it does for
+/// evicted images. The caller must no longer paint it.
+pub(crate) fn release(image: Arc<RenderImage>, cx: &mut App) {
+    let images = shared_images(cx);
+    let handle = images.clone();
+    images.update(cx, |images, cx| {
+        let bytes = decoded_bytes(&image);
+        images
+            .retired
+            .insert(hash(&image.id), Retired { image, bytes });
+        images.schedule_sweep(&handle, cx);
+    });
+}
+
+fn shared_images(cx: &mut App) -> Entity<BoundedImages> {
+    match cx.try_global::<SharedImages>() {
+        Some(shared) => shared.0.clone(),
+        None => {
+            let images = cx.new(|_| BoundedImages::default());
+            cx.set_global(SharedImages(images.clone()));
+            images
+        }
+    }
+}
+
 pub(super) fn cached_image(source: &ImageSource, cx: &App) -> Option<Arc<RenderImage>> {
     let ImageSource::Resource(resource) = source else {
         return None;
@@ -59,14 +85,7 @@ fn load(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
-    let images = match cx.try_global::<SharedImages>() {
-        Some(shared) => shared.0.clone(),
-        None => {
-            let images = cx.new(|_| BoundedImages::default());
-            cx.set_global(SharedImages(images.clone()));
-            images
-        }
-    };
+    let images = shared_images(cx);
     let handle = images.clone();
     images.update(cx, |images, cx| images.load(request, &handle, window, cx))
 }

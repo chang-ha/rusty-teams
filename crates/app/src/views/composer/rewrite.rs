@@ -186,7 +186,8 @@ impl Composer {
             answer: RewriteAnswer::Waiting,
         });
         cx.notify();
-        let user_html = draft.to_html();
+        // The markers of picked emoticons are only for the send.
+        let user_html = teams_core::without_emoticon_hints(&draft.to_html());
         let plain = draft.plain_text();
         if !demo && let Some(profile) = local_writer(cx) {
             let instruction = rewrite_instruction(&action, &plain);

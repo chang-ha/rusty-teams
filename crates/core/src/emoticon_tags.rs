@@ -118,6 +118,28 @@ fn tagged(
     output
 }
 
+/// The HTML without the markers of picked emoticons, their glyphs kept: the markers are only
+/// for [`emoticon_tags`] on the way to a send.
+pub fn without_emoticon_hints(html: &str) -> String {
+    let mut output = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(start) = rest.find(HINT_OPEN) {
+        output.push_str(&rest[..start]);
+        match hint(&rest[start..]) {
+            Some((_, text, after)) => {
+                output.push_str(text);
+                rest = after;
+            }
+            None => {
+                output.push_str(HINT_OPEN);
+                rest = &rest[start + HINT_OPEN.len()..];
+            }
+        }
+    }
+    output.push_str(rest);
+    output
+}
+
 fn tag_name(tag: &str) -> Option<(String, bool)> {
     let inner = tag.strip_prefix('<')?;
     let (closing, inner) = match inner.strip_prefix('/') {
@@ -233,6 +255,20 @@ mod tests {
                 picked
             ),
             "<code>(oreo)</code>"
+        );
+    }
+
+    #[test]
+    fn without_hints_the_picks_are_their_glyphs_and_the_rest_is_untouched() {
+        assert_eq!(
+            super::without_emoticon_hints(
+                "<p>a <span data-emoticon=\"stingray\">\u{1F642}</span><span>b</span> &lt;c&gt;</p>"
+            ),
+            "<p>a \u{1F642}<span>b</span> &lt;c&gt;</p>"
+        );
+        assert_eq!(
+            super::without_emoticon_hints("<span data-emoticon=\"x"),
+            "<span data-emoticon=\"x"
         );
     }
 

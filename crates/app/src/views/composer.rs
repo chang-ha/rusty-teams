@@ -1354,7 +1354,7 @@ impl Composer {
                 self.replace_text(range, glyph, cursor, window, cx);
             }
         }
-        self.remember_emoji(glyph, cx);
+        self.remember_emoji(&emoji::recent_key(glyph, id), cx);
         cx.notify();
     }
 

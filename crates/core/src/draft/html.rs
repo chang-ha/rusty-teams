@@ -17,6 +17,10 @@ use crate::spans::{FontSize, Span, pasted_html_to_spans};
 use crate::stored::MentionInfo;
 use crate::table::{TABLE_MARK, Table, markdown_table};
 
+/// Key of the stand-in object a picked emoticon is while `into_markdown` parses, never a
+/// catalog key.
+const PICKED_EMOTICON: &str = "\u{0}picked-emoticon:";
+
 /// The official client sends a link whose text is its own URL with the text cut to this many
 /// characters, the last one an ellipsis; the full URL stays in `href` and `title`.
 const LINK_TEXT_LIMIT: usize = 100;
@@ -837,6 +841,42 @@ impl Draft {
     }
 
     pub fn into_markdown(self) -> Draft {
+        // A picked emoticon crosses the parse as an object, as custom emoji do: the parse keeps
+        // objects in reading order but would keep only the glyph of an emoticon.
+        let mut draft = self;
+        let mut picked: Vec<(Range<usize>, String, String)> = draft
+            .marks
+            .iter()
+            .filter_map(|mark| match &mark.kind {
+                MarkKind::Emoticon(id) => Some((
+                    mark.range.clone(),
+                    draft.text[mark.range.clone()].to_owned(),
+                    id.clone(),
+                )),
+                _ => None,
+            })
+            .collect();
+        picked.sort_by_key(|(range, ..)| std::cmp::Reverse(range.start));
+        for (index, (range, ..)) in picked.iter().enumerate() {
+            draft.replace_with_custom_emoji(range.clone(), &format!("{PICKED_EMOTICON}{index}"));
+        }
+        let mut converted = draft.custom_emoji_into_markdown();
+        let mut objects: Vec<(Range<usize>, usize)> = converted
+            .custom_emojis()
+            .filter_map(|(range, key)| {
+                Some((range, key.strip_prefix(PICKED_EMOTICON)?.parse().ok()?))
+            })
+            .collect();
+        objects.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
+        for (range, index) in objects {
+            if let Some((_, glyph, id)) = picked.get(index) {
+                converted.replace_with_emoticon(range, glyph, id);
+            }
+        }
+        converted
+    }
+
+    fn custom_emoji_into_markdown(self) -> Draft {
         let mut emoji: Vec<_> = self.custom_emojis().collect();
         if emoji.is_empty() {
             return Self::from_markdown(self.text());

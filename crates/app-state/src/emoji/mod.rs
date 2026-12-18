@@ -4,7 +4,7 @@ use app_base::emoji::typing;
 use std::ops::Range;
 use std::sync::OnceLock;
 
-pub use recent::Recent;
+pub use recent::{Recent, picked_id, recent_key};
 pub use typing::{active_query, closing_code, smiley_before_space, trailing_smiley, typed_char};
 
 #[derive(Debug)]

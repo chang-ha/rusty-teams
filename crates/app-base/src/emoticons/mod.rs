@@ -107,6 +107,24 @@ impl Emoticon {
         }
     }
 
+    /// What picking this emoticon in skin tone `tone` inserts: the glyph, and the id to send it
+    /// by when the glyph alone would not (see [`Self::send_id`]). A text glyph such as
+    /// `(support)` cannot carry a tone, so the id carries it the way Teams' keys do
+    /// (`support-tone3`).
+    pub fn picked(&'static self, tone: u8) -> (String, Option<String>) {
+        let id = self.send_id();
+        let tone_in_id =
+            self.diverse && !is_one_emoji(self.glyph) && (1..=SKIN_TONE_COUNT).contains(&tone);
+        if tone_in_id {
+            (
+                self.glyph.to_owned(),
+                id.map(|id| format!("{id}{TONE_ID_MARKER}{tone}")),
+            )
+        } else {
+            (self.glyph_with_tone(tone), id.map(str::to_owned))
+        }
+    }
+
     /// The id to send this emoticon by, when its glyph alone would not: another emoticon
     /// owns the glyph (the stingray on 🙂) or the glyph is no single emoji (`(oreo)`).
     pub fn send_id(&'static self) -> Option<&'static str> {
@@ -186,6 +204,24 @@ pub fn categories() -> &'static [Category] {
     })
 }
 
+/// `id` without the skin tone Teams appends to it: `support-tone3` is `support`.
+pub fn base_id(id: &str) -> &str {
+    id.split_once(TONE_ID_MARKER).map_or(id, |(base, _)| base)
+}
+
+/// The emoticon a recent pick or an edit names by its id. Of two entries with one id, the one
+/// the id would be sent for.
+pub fn by_id(id: &str) -> Option<&'static Emoticon> {
+    let mut named = catalog().iter().filter(|emoticon| emoticon.id == id);
+    let first = named.next()?;
+    Some(
+        std::iter::once(first)
+            .chain(named)
+            .find(|emoticon| emoticon.send_id().is_some())
+            .unwrap_or(first),
+    )
+}
+
 /// The emoticons whose id or name holds `query`, for what the emoji search does not know,
 /// such as Teams' own stingray or oreo.
 pub fn named(query: &str) -> Vec<&'static Emoticon> {
@@ -215,7 +251,8 @@ fn toneable_glyphs() -> &'static HashSet<&'static str> {
     PARSED.get_or_init(|| {
         catalog()
             .iter()
-            .filter(|emoticon| emoticon.diverse)
+            // A text glyph such as `(support)` takes no skin tone character.
+            .filter(|emoticon| emoticon.diverse && is_one_emoji(emoticon.glyph))
             .map(|emoticon| emoticon.unicode.as_str())
             .collect()
     })
@@ -313,17 +350,18 @@ pub fn send_tag(glyph: &str) -> Option<EmoticonTag> {
 /// tone may differ); any other text goes by its glyph alone.
 pub fn send_tag_for(id: Option<&str>, glyph: &str) -> Option<EmoticonTag> {
     let picked = id.and_then(|id| {
-        let id = id.split_once(TONE_ID_MARKER).map_or(id, |(base, _)| base);
+        let (id, id_tone) = match id.split_once(TONE_ID_MARKER) {
+            Some((base, tone)) => (base, tone.parse().ok()),
+            None => (id, None),
+        };
         let unicode = base_glyph(glyph);
-        catalog()
+        let emoticon = catalog()
             .iter()
-            .find(|emoticon| emoticon.id == id && emoticon.unicode == unicode)
+            .find(|emoticon| emoticon.id == id && emoticon.unicode == unicode)?;
+        Some((emoticon, skin_tone(glyph).or(id_tone)))
     });
     match picked {
-        Some(emoticon) => Some(tag(ResolvedEmoticon {
-            emoticon,
-            tone: skin_tone(glyph),
-        })),
+        Some((emoticon, tone)) => Some(tag(ResolvedEmoticon { emoticon, tone })),
         None => send_tag(glyph),
     }
 }
@@ -560,5 +598,31 @@ mod tests {
                 .url
                 .contains("/yes/default/100_anim_f_s4.png?v=")
         );
+    }
+
+    #[test]
+    fn a_text_emoticon_carries_its_skin_tone_in_its_id() {
+        let support = super::by_id("support").unwrap();
+        assert!(support.is_diverse());
+        assert!(!super::is_toneable("(support)"));
+        assert_eq!(super::with_tone("(support)", 3), "(support)");
+        assert_eq!(
+            support.picked(3),
+            ("(support)".to_owned(), Some("support-tone3".to_owned()))
+        );
+        assert_eq!(
+            support.picked(0),
+            ("(support)".to_owned(), Some("support".to_owned()))
+        );
+        let tag = super::send_tag_for(Some("support-tone3"), "(support)").unwrap();
+        assert_eq!(tag.id, "support-tone3");
+        assert!(tag.image_url.contains("/support/default/") && tag.image_url.contains("_s4"));
+        let yes = super::by_id("yes").unwrap();
+        assert_eq!(yes.picked(2), ("\u{1F44D}\u{1F3FC}".to_owned(), None));
+        assert_eq!(
+            super::by_id("stingray").unwrap().picked(4),
+            ("\u{1F642}".to_owned(), Some("stingray".to_owned()))
+        );
+        assert!(super::by_id("no-such-emoticon").is_none());
     }
 }

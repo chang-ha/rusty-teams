@@ -954,6 +954,13 @@ mod keys {
             "the pick goes by its id, the typed glyph by its glyph: {html}"
         );
         assert!(!html.contains("data-emoticon"));
+        let recent = typist.cx.update(|cx| {
+            crate::emoji::Recent::load(&composer.read(cx).app.read(cx).store).picker_entries(&[])
+        });
+        assert_eq!(
+            recent[0], "(stingray)",
+            "recent keeps the pick, not the glyph's owner"
+        );
     }
 
     #[gpui_kit::test]
