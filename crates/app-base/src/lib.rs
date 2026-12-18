@@ -57,6 +57,7 @@ pub mod support;
 pub mod task_dialog;
 pub mod theme;
 pub mod translation;
+pub mod typing_balls;
 pub mod ui_locale;
 pub mod updater;
 pub mod user_activity;

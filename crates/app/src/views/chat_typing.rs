@@ -1,6 +1,6 @@
-//! Teams shows pulsing dots in place of the preview of a chat someone is typing in.
-//! The sidebar is a cached view, so the dots are painted by [`ChatTypingPulse`], a
-//! sibling of it: the animation repaints the dots, not the chat list.
+//! Teams shows its bouncing balls in place of the preview of a chat someone is typing in.
+//! The sidebar is a cached view, so the balls are painted by [`ChatTypingPulse`], a
+//! sibling of it: the animation repaints the balls, not the chat list.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -9,19 +9,20 @@ use std::rc::Rc;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::conversation::{typing_dot_span, typing_dots};
+use super::conversation::{TYPING_BALLS_BAND, typing_balls};
 use crate::theme;
+use app_base::typing_balls::BOX_SIZE as TYPING_BALLS_BOX;
 
 pub fn chat_typing_selector(chat_id: &str) -> String {
     format!("chat-typing/{chat_id}")
 }
 
-/// Where the dots of each typing chat row sit, relative to the sidebar.
+/// Where the balls of each typing chat row sit, relative to the sidebar.
 #[derive(Default)]
 pub struct ChatTypingMeasure {
     /// Window origin of the sidebar, sampled while it renders.
     origin: Cell<Option<Point<Pixels>>>,
-    /// The scrolled chat list, relative to the sidebar. Dots outside it are cut off.
+    /// The scrolled chat list, relative to the sidebar. Balls outside it are cut off.
     viewport: Cell<Option<Bounds<Pixels>>>,
     /// Counts the sidebar's renders, so a slot no render placed again can go.
     render: Cell<u64>,
@@ -65,7 +66,7 @@ impl ChatTypingMeasure {
     }
 }
 
-/// Paints the dots at the slots the rows recorded.
+/// Paints the balls at the slots the rows recorded.
 pub struct ChatTypingPulse {
     measure: Rc<ChatTypingMeasure>,
 }
@@ -77,28 +78,49 @@ impl ChatTypingPulse {
 }
 
 impl Render for ChatTypingPulse {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let slots = self.measure.slots.borrow();
-        div().absolute().when_some(
-            self.measure.viewport.get().filter(|_| !slots.is_empty()),
-            |area, viewport| {
-                area.left(viewport.origin.x)
-                    .top(viewport.origin.y)
-                    .w(viewport.size.width)
-                    .h(viewport.size.height)
-                    .overflow_hidden()
-                    .children(slots.iter().map(|(chat_id, slot)| {
+        let viewport = self.measure.viewport.get().filter(|_| !slots.is_empty());
+        let rows = viewport
+            .map(|viewport| {
+                slots
+                    .iter()
+                    .map(|(chat_id, slot)| {
                         let selector = chat_typing_selector(chat_id);
+                        let balls = typing_balls(
+                            SharedString::from(format!("chat-typing-balls-{chat_id}")),
+                            theme::accent_text(),
+                            window,
+                            cx,
+                        );
+                        // The slot holds the band the balls bounce in; their box overhangs it.
                         div()
                             .debug_selector(move || selector)
                             .id(SharedString::from(format!("chat-typing-{chat_id}")))
                             .absolute()
                             .left(slot.at.x - viewport.origin.x)
                             .top(slot.at.y - viewport.origin.y)
-                            .child(typing_dots(theme::accent_text()))
-                    }))
-            },
-        )
+                            .w(px(TYPING_BALLS_BOX))
+                            .h(px(TYPING_BALLS_BAND))
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left_0()
+                                    .top(px((TYPING_BALLS_BAND - TYPING_BALLS_BOX) / 2.))
+                                    .child(balls),
+                            )
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        div().absolute().when_some(viewport, |area, viewport| {
+            area.left(viewport.origin.x)
+                .top(viewport.origin.y)
+                .w(viewport.size.width)
+                .h(viewport.size.height)
+                .overflow_hidden()
+                .children(rows)
+        })
     }
 }
 
@@ -115,7 +137,7 @@ pub fn sidebar_origin(measure: &Rc<ChatTypingMeasure>) -> impl IntoElement {
     .size_full()
 }
 
-/// Invisible stand-in for the dots of a chat row. Records where they sit, cut to the
+/// Invisible stand-in for the balls of a chat row. Records where they sit, cut to the
 /// chat list, so [`ChatTypingPulse`] paints them without the sidebar rendering again.
 pub fn typing_slot(
     measure: &Rc<ChatTypingMeasure>,
@@ -123,7 +145,6 @@ pub fn typing_slot(
     list: &ScrollHandle,
     chat_id: &str,
 ) -> impl IntoElement {
-    let (width, height) = typing_dot_span();
     let (measure, pulse, list, chat_id) = (
         measure.clone(),
         pulse.clone(),
@@ -132,8 +153,8 @@ pub fn typing_slot(
     );
     div()
         .relative()
-        .w(px(width))
-        .h(px(height))
+        .w(px(TYPING_BALLS_BOX))
+        .h(px(TYPING_BALLS_BAND))
         .flex_none()
         .child(
             canvas(

@@ -103,6 +103,7 @@ use crate::theme;
 use crate::translation::TranslationLine;
 use crate::typing::typing_tooltip;
 use crate::video_player;
+use app_base::typing_balls::{BOX_SIZE as TYPING_BALLS_BOX, TypingBallsLoader, TypingBallsSource};
 use app_ui_kit::layout::{COMFY_RUNWAY_WIDTH, ISLAND_GAP};
 use detached::DetachedWindow;
 use feed::{FeedStash, subject_input};
@@ -156,6 +157,9 @@ const COMPOSER_TOP_GAP: f32 = 16.;
 const TYPING_TOP_GAP: f32 = 16.;
 const TYPING_BOTTOM_GAP: f32 = 8.;
 pub const TYPING_TAG: &str = "shell/islands/main/typing";
+/// Height of the band Teams' balls bounce in, out of their 28 px box. The chat list
+/// reserves only this much, so a typing chat keeps its row height.
+pub(crate) const TYPING_BALLS_BAND: f32 = 8.;
 const TYPING_DOT_SIZE: f32 = 5.;
 const TYPING_DOT_COUNT: usize = 3;
 const TYPING_DOT_GAP: f32 = 3.;
@@ -2407,22 +2411,25 @@ struct TypingMeasure {
     place: Cell<Option<TypingSlot>>,
 }
 
-/// The three dots. Kept outside [`ConversationView`] so the repeating animation
+/// The bouncing balls. Kept outside [`ConversationView`] so the repeating animation
 /// dirties this view and the shell, not the transcript.
 struct TypingPulse {
     measure: Rc<TypingMeasure>,
 }
 
 impl Render for TypingPulse {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let place = self.measure.place.get();
+        let balls = place
+            .map(|_| typing_balls("conversation-typing-balls", theme::text_muted(), window, cx));
         div()
             .absolute()
-            .when_some(self.measure.place.get(), |dot, slot| {
+            .when_some(place.zip(balls), |dot, (slot, balls)| {
                 dot.left(px(slot.x))
                     .top(px(slot.y))
                     .w(px(slot.w))
                     .h(px(slot.h))
-                    .child(typing_dots(theme::text_muted()))
+                    .child(balls)
             })
     }
 }
@@ -2438,14 +2445,6 @@ fn typing_view_origin(measure: &Rc<TypingMeasure>) -> impl IntoElement {
     .left_0()
     .right_0()
     .bottom_0()
-}
-
-pub(crate) fn typing_dot_span() -> (f32, f32) {
-    let gaps = TYPING_DOT_COUNT.saturating_sub(1) as f32 * TYPING_DOT_GAP;
-    (
-        TYPING_DOT_COUNT as f32 * TYPING_DOT_SIZE + gaps,
-        TYPING_DOT_SIZE,
-    )
 }
 
 fn slot_changed(prev: Option<TypingSlot>, next: TypingSlot) -> bool {
@@ -2470,15 +2469,13 @@ fn clear_typing_place(measure: &TypingMeasure, pulse: &Entity<TypingPulse>, wind
     });
 }
 
-/// Invisible stand-in for the dots. Records where they sit so [`TypingPulse`]
+/// Invisible stand-in for the balls. Records where they sit so [`TypingPulse`]
 /// can paint them without the conversation rendering again.
 fn typing_dot_slot(measure: &Rc<TypingMeasure>, pulse: Entity<TypingPulse>) -> impl IntoElement {
-    let (width, height) = typing_dot_span();
     let measure = measure.clone();
     div()
         .relative()
-        .w(px(width))
-        .h(px(height))
+        .size(px(TYPING_BALLS_BOX))
         .flex_none()
         .child(
             canvas(
@@ -2509,8 +2506,36 @@ fn typing_dot_slot(measure: &Rc<TypingMeasure>, pulse: Entity<TypingPulse>) -> i
         )
 }
 
-/// The three pulsing dots of someone typing, here and in the chat list.
-pub(crate) fn typing_dots(color: Hsla) -> impl IntoElement {
+/// The bouncing balls of someone typing, here and in the chat list: Teams' sprite sheet in
+/// its 28 px box, the coloured ball in the accent. The pulsing dots in `fallback` stand in
+/// while the sheet loads or when the CDN cannot be reached.
+pub(crate) fn typing_balls(
+    id: impl Into<ElementId>,
+    fallback: Hsla,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let palette = theme::palette();
+    let source = TypingBallsSource::new(palette.shade, palette.accent, window.scale_factor());
+    let balls = match window.use_asset::<TypingBallsLoader>(&source, cx) {
+        Some(Ok(sheet)) => img(ImageSource::Render(sheet))
+            .id(id.into())
+            .size_full()
+            .into_any_element(),
+        _ => typing_dots(fallback).into_any_element(),
+    };
+    div()
+        .size(px(TYPING_BALLS_BOX))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(balls)
+        .into_any_element()
+}
+
+/// The three pulsing dots that stand in for the balls.
+fn typing_dots(color: Hsla) -> impl IntoElement {
     h_flex()
         .gap(px(TYPING_DOT_GAP))
         .flex_none()
