@@ -121,6 +121,21 @@ fn markdown_mode_keeps_each_picked_emoticon_and_the_typed_glyph_apart() {
 }
 
 #[test]
+fn markdown_mode_keeps_a_picked_emoticon_in_a_table_cell() {
+    let mut draft = Draft::plain("| a | b |\n|---|---|\n| x | ");
+    let end = draft.text().len();
+    let end = draft.replace_with_emoticon(end..end, "\u{1F642}", "stingray");
+    draft.replace(end..end, " |");
+    let draft = draft.into_markdown();
+    let html = draft.to_html();
+    assert!(
+        html.contains("<span data-emoticon=\"stingray\">\u{1F642}</span>"),
+        "{html}"
+    );
+    assert!(!draft.plain_text().contains(CUSTOM_EMOJI_MARK));
+}
+
+#[test]
 fn custom_emoji_in_inline_code_are_escaped_shortcodes() {
     let mut draft = Draft::plain("type ");
     let end = draft.replace_with_custom_emoji(5..5, "a&b;demo-code");

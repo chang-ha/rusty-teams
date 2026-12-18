@@ -1,5 +1,6 @@
 //! Plays a multi-frame image by choosing its frame from an [`Animation`]: the view re-renders
-//! only when the frame changes, and keeps playing while the window is inactive. gpui's `img`
+//! at twice the frame rate instead of every display refresh, and keeps playing while the
+//! window is inactive. gpui's `img`
 //! instead redraws on every display refresh and stops while the window is inactive.
 
 use std::sync::Arc;
@@ -40,7 +41,9 @@ pub fn frame_sheet(
         Playback::Forever => 1,
         Playback::Times(times) => times.max(1),
     };
-    let animation = Animation::new(period * loops).with_max_fps(1. / shortest.as_secs_f32());
+    // A redraw comes one interval after the last plus the wait for the display, so sampling at
+    // the frame rate would skip about one frame in five; twice that shows every frame.
+    let animation = Animation::new(period * loops).with_max_fps(2. / shortest.as_secs_f32());
     let animation = match playback {
         Playback::Forever => animation.repeat(),
         Playback::Times(_) => animation,

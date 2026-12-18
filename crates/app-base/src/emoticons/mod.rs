@@ -114,7 +114,7 @@ impl Emoticon {
     pub fn picked(&'static self, tone: u8) -> (String, Option<String>) {
         let id = self.send_id();
         let tone_in_id =
-            self.diverse && !is_one_emoji(self.glyph) && (1..=SKIN_TONE_COUNT).contains(&tone);
+            self.diverse && self.glyph.is_ascii() && (1..=SKIN_TONE_COUNT).contains(&tone);
         if tone_in_id {
             (
                 self.glyph.to_owned(),
@@ -252,7 +252,7 @@ fn toneable_glyphs() -> &'static HashSet<&'static str> {
         catalog()
             .iter()
             // A text glyph such as `(support)` takes no skin tone character.
-            .filter(|emoticon| emoticon.diverse && is_one_emoji(emoticon.glyph))
+            .filter(|emoticon| emoticon.diverse && !emoticon.glyph.is_ascii())
             .map(|emoticon| emoticon.unicode.as_str())
             .collect()
     })
@@ -351,7 +351,12 @@ pub fn send_tag(glyph: &str) -> Option<EmoticonTag> {
 pub fn send_tag_for(id: Option<&str>, glyph: &str) -> Option<EmoticonTag> {
     let picked = id.and_then(|id| {
         let (id, id_tone) = match id.split_once(TONE_ID_MARKER) {
-            Some((base, tone)) => (base, tone.parse().ok()),
+            Some((base, tone)) => (
+                base,
+                tone.parse()
+                    .ok()
+                    .filter(|tone| (1..=u32::from(SKIN_TONE_COUNT)).contains(tone)),
+            ),
             None => (id, None),
         };
         let unicode = base_glyph(glyph);
@@ -624,5 +629,16 @@ mod tests {
             ("\u{1F642}".to_owned(), Some("stingray".to_owned()))
         );
         assert!(super::by_id("no-such-emoticon").is_none());
+        let fistbump = super::by_id("fistbump").unwrap();
+        assert!(fistbump.is_diverse() && super::is_toneable(fistbump.glyph));
+        assert_ne!(
+            fistbump.glyph_with_tone(3),
+            fistbump.glyph,
+            "two emoji take a tone too"
+        );
+        for bad in ["support-tone0", "support-tone9", "support-tonex"] {
+            let tag = super::send_tag_for(Some(bad), "(support)").unwrap();
+            assert_eq!(tag.id, "support", "{bad} has no tone Teams knows");
+        }
     }
 }

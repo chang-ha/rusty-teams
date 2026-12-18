@@ -186,6 +186,9 @@ pub struct FunPicker {
     emoji_rows: Vec<EmojiRow>,
     /// Headers are lower than rows of emoji, so the list measures each row.
     emoji_list: ListState,
+    /// The toolbar section the user clicked, marked until they scroll: a short last section
+    /// cannot scroll up to the top of the list, so the top row does not tell.
+    chosen_section: Option<usize>,
     playing: Option<HoverPlay>,
     plays: u64,
     gifs: GifState,
@@ -424,6 +427,7 @@ impl FunPicker {
             skin_tone,
             tone_menu: None,
             emoji_list: ListState::new(0, ListAlignment::Top, px(EMOJI_CELL * 4.)),
+            chosen_section: None,
             playing: None,
             plays: 0,
             gifs: GifState::Loading,
@@ -434,6 +438,11 @@ impl FunPicker {
             sticker_scroll: UniformListScrollHandle::new(),
             _subscriptions: subscriptions,
         };
+        let view = cx.weak_entity();
+        picker.emoji_list.set_scroll_handler(move |_, _, cx| {
+            view.update(cx, |picker, _| picker.chosen_section = None)
+                .ok();
+        });
         picker.rebuild_emoji(false, cx);
         picker
     }
@@ -486,6 +495,7 @@ impl FunPicker {
         if keep_scroll && top.item_ix < self.emoji_rows.len() {
             self.emoji_list.scroll_to(top);
         }
+        self.chosen_section = None;
         // Cells move, so whatever played is gone.
         let play = self.playing.take();
         release_play(play, cx);
@@ -911,7 +921,9 @@ impl FunPicker {
         sections: Vec<(&'static str, &'static str, usize)>,
         cx: &mut Context<Self>,
     ) -> Div {
-        let active = active_section(&sections, self.emoji_list.logical_scroll_top().item_ix);
+        let active = self
+            .chosen_section
+            .or_else(|| active_section(&sections, self.emoji_list.logical_scroll_top().item_ix));
         let tabs = sections
             .into_iter()
             .enumerate()
@@ -943,6 +955,7 @@ impl FunPicker {
                             item_ix: row,
                             offset_in_item: px(0.),
                         });
+                        this.chosen_section = Some(position);
                         cx.notify();
                     }))
             })

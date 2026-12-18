@@ -20,6 +20,13 @@ pub const BOX_SIZE: f32 = 28.;
 /// Frames Teams steps through per loop. The sheet has one more, which `steps(68)` never shows.
 const STEPS: u32 = 68;
 const LOOP: Duration = Duration::from_millis(2300);
+/// How long to wait before downloading the sheet again after a failure, the last one repeating:
+/// the dots stand in meanwhile, and the balls come back once the CDN can be reached.
+const RETRY_AFTER: [Duration; 3] = [
+    Duration::from_secs(5),
+    Duration::from_secs(30),
+    Duration::from_secs(300),
+];
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TypingBallsSource {
@@ -57,18 +64,20 @@ impl Asset for TypingBallsLoader {
         cx: &mut App,
     ) -> impl Future<Output = Self::Output> + Send + 'static {
         let client = cx.http_client();
+        let executor = cx.background_executor().clone();
         async move {
-            use futures_util::AsyncReadExt as _;
-            let mut response = client.get(source.url.as_ref(), ().into(), true).await?;
-            let mut body = Vec::new();
-            response.body_mut().read_to_end(&mut body).await?;
-            if !response.status().is_success() {
-                return Err(ImageCacheError::BadStatus {
-                    uri: source.url,
-                    status: response.status(),
-                    body: String::new(),
-                });
-            }
+            let mut failures = 0;
+            let body = loop {
+                match download(client.as_ref(), &source.url).await {
+                    Ok(body) => break body,
+                    Err(_) => {
+                        executor
+                            .timer(RETRY_AFTER[failures.min(RETRY_AFTER.len() - 1)])
+                            .await;
+                        failures += 1;
+                    }
+                }
+            };
             let svg = String::from_utf8(body)
                 .map_err(|_| ImageCacheError::Asset("typing balls are not UTF-8".into()))?;
             let frames = sheet_frames(&svg, source.highlight, source.side)
@@ -76,6 +85,24 @@ impl Asset for TypingBallsLoader {
             Ok(Arc::new(RenderImage::new(frames)))
         }
     }
+}
+
+async fn download(
+    client: &dyn gpui_kit::http_client::HttpClient,
+    url: &SharedUri,
+) -> Result<Vec<u8>, ImageCacheError> {
+    use futures_util::AsyncReadExt as _;
+    let mut response = client.get(url.as_ref(), ().into(), true).await?;
+    let mut body = Vec::new();
+    response.body_mut().read_to_end(&mut body).await?;
+    if !response.status().is_success() {
+        return Err(ImageCacheError::BadStatus {
+            uri: url.clone(),
+            status: response.status(),
+            body: String::new(),
+        });
+    }
+    Ok(body)
 }
 
 /// Teams draws the coloured ball first and the resting grey balls after it.

@@ -109,6 +109,10 @@ impl Recent {
                 chatsvc::custom_emoji(&entry.glyph).is_none()
                     || custom.binary_search(&entry.glyph).is_ok()
             })
+            // An emoticon the catalog no longer has.
+            .filter(|entry| {
+                picked_id(&entry.glyph).is_none_or(|id| crate::emoticons::by_id(id).is_some())
+            })
             .map(|entry| entry.glyph.clone())
             .collect()
     }
@@ -172,6 +176,9 @@ mod tests {
         assert_eq!(recent.picker_entries(&[]), ["(stingray)", "\u{1F642}"]);
         assert_eq!(recent.glyphs(), ["\u{1F642}"]);
         assert_eq!(recent.most_used(2), ["\u{1F642}"]);
+        let mut gone = Recent::parse("");
+        gone.push("(no-such-emoticon)");
+        assert!(gone.picker_entries(&[]).is_empty());
     }
 
     #[test]

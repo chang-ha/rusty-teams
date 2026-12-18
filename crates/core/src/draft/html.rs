@@ -15,11 +15,29 @@ use crate::markdown::escape_html;
 use crate::mentions::MentionInput;
 use crate::spans::{FontSize, Span, pasted_html_to_spans};
 use crate::stored::MentionInfo;
-use crate::table::{TABLE_MARK, Table, markdown_table};
+use crate::table::{Cell, TABLE_MARK, Table, markdown_table};
 
 /// Key of the stand-in object a picked emoticon is while `into_markdown` parses, never a
 /// catalog key.
 const PICKED_EMOTICON: &str = "\u{0}picked-emoticon:";
+
+/// Turns the stand-ins of `picked` back into their glyphs, each marked with its id. Whether
+/// there were any.
+fn restore_picked(draft: &mut Draft, picked: &[(Range<usize>, String, String)]) -> bool {
+    let mut objects: Vec<(Range<usize>, &(Range<usize>, String, String))> = draft
+        .custom_emojis()
+        .filter_map(|(range, key)| {
+            let index: usize = key.strip_prefix(PICKED_EMOTICON)?.parse().ok()?;
+            Some((range, picked.get(index)?))
+        })
+        .collect();
+    objects.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
+    let restored = !objects.is_empty();
+    for (range, (_, glyph, id)) in objects {
+        draft.replace_with_emoticon(range, glyph, id);
+    }
+    restored
+}
 
 /// The official client sends a link whose text is its own URL with the text cut to this many
 /// characters, the last one an ellipsis; the full URL stays in `href` and `title`.
@@ -861,16 +879,20 @@ impl Draft {
             draft.replace_with_custom_emoji(range.clone(), &format!("{PICKED_EMOTICON}{index}"));
         }
         let mut converted = draft.custom_emoji_into_markdown();
-        let mut objects: Vec<(Range<usize>, usize)> = converted
-            .custom_emojis()
-            .filter_map(|(range, key)| {
-                Some((range, key.strip_prefix(PICKED_EMOTICON)?.parse().ok()?))
-            })
-            .collect();
-        objects.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
-        for (range, index) in objects {
-            if let Some((_, glyph, id)) = picked.get(index) {
-                converted.replace_with_emoticon(range, glyph, id);
+        restore_picked(&mut converted, &picked);
+        // A table cell keeps its own text and marks.
+        for kind in &mut converted.lines {
+            let LineKind::Table(table) = kind else {
+                continue;
+            };
+            for row in 0..table.row_count() {
+                for column in 0..table.column_count() {
+                    let cell = Cell::new(row, column);
+                    let mut cell_draft = table.cell_draft(cell);
+                    if restore_picked(&mut cell_draft, &picked) {
+                        table.set_cell_draft(cell, &cell_draft);
+                    }
+                }
             }
         }
         converted
