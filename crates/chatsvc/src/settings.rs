@@ -17,6 +17,10 @@ const PREVIEWS_FIELD: &str = "hasUserEnabledMessagePreviews";
 const MUTED_FIELD: &str = "hasUserEnabledMutedChatSection";
 const MEETING_FIELD: &str = "hasUserEnabledMeetingChatSection";
 const ADAPTIVE_RAIL_FIELD: &str = "hasUserEnabledAdaptiveRailForDesktop";
+const PREVIEWS_SPLIT_FIELD: &str = "hasUserEnabledMessagePreviewsForSplitApp";
+const TIMESTAMPS_FIELD: &str = "hasUserEnabledShowTimeStamps";
+const TIMESTAMPS_SPLIT_FIELD: &str = "hasUserEnabledShowTimeStampsForSplitApp";
+const UNIFIED_APP_FIELD: &str = "hasUserEnabledUnifiedAppForDesktop";
 const MUTED_DEFAULT: bool = false;
 const MEETING_DEFAULT: bool = false;
 
@@ -25,14 +29,19 @@ pub enum ChatSection {
     Muted,
     Meeting,
     MessagePreviews,
+    TimeStamps,
 }
 
 impl ChatSection {
-    fn field(self) -> &'static str {
+    /// The account field of the section. Teams keeps previews and timestamps per view.
+    fn field(self, split_view: bool) -> &'static str {
         match self {
             ChatSection::Muted => MUTED_FIELD,
             ChatSection::Meeting => MEETING_FIELD,
+            ChatSection::MessagePreviews if split_view => PREVIEWS_SPLIT_FIELD,
             ChatSection::MessagePreviews => PREVIEWS_FIELD,
+            ChatSection::TimeStamps if split_view => TIMESTAMPS_SPLIT_FIELD,
+            ChatSection::TimeStamps => TIMESTAMPS_FIELD,
         }
     }
 }
@@ -42,6 +51,11 @@ pub struct ChatSectionSettings {
     pub muted: Option<bool>,
     pub meeting: Option<bool>,
     pub message_previews: Option<bool>,
+    pub message_previews_split: Option<bool>,
+    pub timestamps: Option<bool>,
+    pub timestamps_split: Option<bool>,
+    /// `false` is Teams' "Separate" view, with chats and teams in their own apps.
+    pub unified_app: Option<bool>,
     pub adaptive_rail: Option<bool>,
 }
 
@@ -50,19 +64,44 @@ impl ChatSectionSettings {
         match section {
             ChatSection::Muted => self.muted.unwrap_or(MUTED_DEFAULT),
             ChatSection::Meeting => self.meeting.unwrap_or(MEETING_DEFAULT),
-            ChatSection::MessagePreviews => self.message_previews.unwrap_or(true),
+            ChatSection::MessagePreviews => {
+                self.view_value(self.message_previews, self.message_previews_split)
+            }
+            ChatSection::TimeStamps => self.view_value(self.timestamps, self.timestamps_split),
         }
+    }
+
+    /// Teams' "Separate" view, where chats and teams are their own apps.
+    pub fn split_view(&self) -> bool {
+        self.unified_app == Some(false)
+    }
+
+    /// A view's value as Teams reads it: the split view falls back to the unified value.
+    /// Unset shows, as before Teams had the setting.
+    fn view_value(&self, unified: Option<bool>, split: Option<bool>) -> bool {
+        let value = if self.split_view() {
+            split.or(unified)
+        } else {
+            unified
+        };
+        value.unwrap_or(true)
     }
 
     pub fn adaptive_rail(&self) -> bool {
         self.adaptive_rail.unwrap_or(false)
     }
 
+    /// Sets the value of the account's view, the field Teams' own toggle writes.
     pub fn set(&mut self, section: ChatSection, enabled: bool) {
+        let value = Some(enabled);
+        let split_view = self.split_view();
         match section {
-            ChatSection::Muted => self.muted = Some(enabled),
-            ChatSection::Meeting => self.meeting = Some(enabled),
-            ChatSection::MessagePreviews => self.message_previews = Some(enabled),
+            ChatSection::Muted => self.muted = value,
+            ChatSection::Meeting => self.meeting = value,
+            ChatSection::MessagePreviews if split_view => self.message_previews_split = value,
+            ChatSection::MessagePreviews => self.message_previews = value,
+            ChatSection::TimeStamps if split_view => self.timestamps_split = value,
+            ChatSection::TimeStamps => self.timestamps = value,
         }
     }
 }
@@ -160,6 +199,12 @@ pub fn parse_chat_sections(properties: &Value) -> ChatSectionSettings {
         muted: settings.get(MUTED_FIELD).and_then(Value::as_bool),
         meeting: settings.get(MEETING_FIELD).and_then(Value::as_bool),
         message_previews: settings.get(PREVIEWS_FIELD).and_then(Value::as_bool),
+        message_previews_split: settings.get(PREVIEWS_SPLIT_FIELD).and_then(Value::as_bool),
+        timestamps: settings.get(TIMESTAMPS_FIELD).and_then(Value::as_bool),
+        timestamps_split: settings
+            .get(TIMESTAMPS_SPLIT_FIELD)
+            .and_then(Value::as_bool),
+        unified_app: settings.get(UNIFIED_APP_FIELD).and_then(Value::as_bool),
         adaptive_rail: settings.get(ADAPTIVE_RAIL_FIELD).and_then(Value::as_bool),
     }
 }
@@ -269,11 +314,12 @@ pub fn parse_app_consumption_horizon(properties: &Value) -> AppConsumptionHorizo
 }
 
 pub fn merge_chat_section(properties: &Value, section: ChatSection, enabled: bool) -> String {
+    let split_view = parse_chat_sections(properties).split_view();
     let mut settings = stored_settings(properties);
     settings
         .entry("id")
         .or_insert_with(|| Value::String(SETTINGS_ID.to_owned()));
-    settings.insert(section.field().to_owned(), Value::Bool(enabled));
+    settings.insert(section.field(split_view).to_owned(), Value::Bool(enabled));
     Value::Object(settings).to_string()
 }
 
@@ -431,8 +477,7 @@ mod tests {
             ChatSectionSettings {
                 muted: Some(false),
                 meeting: Some(true),
-                adaptive_rail: None,
-                message_previews: None,
+                ..ChatSectionSettings::default()
             }
         );
     }
@@ -454,6 +499,62 @@ mod tests {
         let parsed = parse_chat_sections(&json!({SETTINGS_KEY: merged}));
         assert!(!parsed.enabled(ChatSection::MessagePreviews));
         assert!(parsed.enabled(ChatSection::Meeting));
+    }
+
+    #[test]
+    fn the_split_view_reads_its_own_previews_and_timestamps_then_the_unified_ones() {
+        let split = parse_chat_sections(&properties(
+            r#"{"hasUserEnabledUnifiedAppForDesktop":false,"hasUserEnabledMessagePreviews":false,"hasUserEnabledMessagePreviewsForSplitApp":true,"hasUserEnabledShowTimeStamps":false}"#,
+        ));
+        assert!(split.split_view());
+        assert!(
+            split.enabled(ChatSection::MessagePreviews),
+            "the split value"
+        );
+        assert!(
+            !split.enabled(ChatSection::TimeStamps),
+            "no split value: the unified one"
+        );
+        let unified = parse_chat_sections(&properties(
+            r#"{"hasUserEnabledMessagePreviews":false,"hasUserEnabledMessagePreviewsForSplitApp":true}"#,
+        ));
+        assert!(!unified.split_view());
+        assert!(!unified.enabled(ChatSection::MessagePreviews));
+        assert!(unified.enabled(ChatSection::TimeStamps), "unset shows");
+    }
+
+    #[test]
+    fn a_toggle_writes_the_field_of_the_accounts_view() {
+        let split = properties(
+            r#"{"hasUserEnabledUnifiedAppForDesktop":false,"hasUserEnabledMessagePreviews":true}"#,
+        );
+        let merged: Value = serde_json::from_str(&merge_chat_section(
+            &split,
+            ChatSection::MessagePreviews,
+            false,
+        ))
+        .unwrap();
+        assert_eq!(merged["hasUserEnabledMessagePreviewsForSplitApp"], false);
+        assert_eq!(merged["hasUserEnabledMessagePreviews"], true);
+        let merged: Value = serde_json::from_str(&merge_chat_section(
+            &json!({}),
+            ChatSection::TimeStamps,
+            false,
+        ))
+        .unwrap();
+        assert_eq!(merged["hasUserEnabledShowTimeStamps"], false);
+        assert!(
+            merged
+                .get("hasUserEnabledShowTimeStampsForSplitApp")
+                .is_none()
+        );
+        let mut local = parse_chat_sections(&split);
+        local.set(ChatSection::MessagePreviews, false);
+        assert_eq!(
+            (local.message_previews, local.message_previews_split),
+            (Some(true), Some(false))
+        );
+        assert!(!local.enabled(ChatSection::MessagePreviews));
     }
 
     #[test]

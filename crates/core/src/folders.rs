@@ -543,6 +543,10 @@ const KIND_MUTED: &str = "MutedChats";
 const META_MUTED_SECTION: &str = "chat_section_muted";
 const META_MEETING_SECTION: &str = "chat_section_meeting";
 const META_MESSAGE_PREVIEWS: &str = "chat_list_message_previews";
+const META_MESSAGE_PREVIEWS_SPLIT: &str = "chat_list_message_previews_split";
+const META_TIMESTAMPS: &str = "chat_list_timestamps";
+const META_TIMESTAMPS_SPLIT: &str = "chat_list_timestamps_split";
+const META_UNIFIED_APP: &str = "unified_app";
 const META_ADAPTIVE_RAIL: &str = "adaptive_rail";
 
 fn to_record(folder: &ChatFolder) -> FolderRecord {
@@ -590,6 +594,10 @@ pub fn stored_section_settings(store: &Store) -> ChatSectionSettings {
         muted: read(META_MUTED_SECTION),
         meeting: read(META_MEETING_SECTION),
         message_previews: read(META_MESSAGE_PREVIEWS),
+        message_previews_split: read(META_MESSAGE_PREVIEWS_SPLIT),
+        timestamps: read(META_TIMESTAMPS),
+        timestamps_split: read(META_TIMESTAMPS_SPLIT),
+        unified_app: read(META_UNIFIED_APP),
         adaptive_rail: read(META_ADAPTIVE_RAIL),
     }
 }
@@ -600,6 +608,10 @@ pub fn store_section_settings(store: &Store, settings: &ChatSectionSettings) -> 
         (META_MEETING_SECTION, settings.meeting),
         (META_ADAPTIVE_RAIL, settings.adaptive_rail),
         (META_MESSAGE_PREVIEWS, settings.message_previews),
+        (META_MESSAGE_PREVIEWS_SPLIT, settings.message_previews_split),
+        (META_TIMESTAMPS, settings.timestamps),
+        (META_TIMESTAMPS_SPLIT, settings.timestamps_split),
+        (META_UNIFIED_APP, settings.unified_app),
     ] {
         let text = value.map(|enabled| enabled.to_string()).unwrap_or_default();
         store.set_meta(key, &text)?;

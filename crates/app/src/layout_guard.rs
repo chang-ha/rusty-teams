@@ -3004,6 +3004,58 @@ mod frames {
     }
 
     #[gpui_kit::test]
+    fn chat_row_typing_dots_sit_in_their_row_and_go_when_typing_stops(cx: &mut TestAppContext) {
+        use crate::views::chat_typing::chat_typing_selector;
+        let (handle, app) = mount(cx);
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        visual.simulate_resize(size(px(1280.), px(900.)));
+        let typing = |visual: &mut VisualTestContext, on: bool| {
+            visual.update(|_, cx| {
+                app.update(cx, |state, cx| {
+                    if on {
+                        state.typing.start(
+                            REACTION_CHAT,
+                            demo::MARA_ID,
+                            "Mara Lindqvist",
+                            std::time::Instant::now(),
+                            chrono::Utc::now() + chrono::Duration::days(1),
+                        );
+                    } else {
+                        state.typing.clear(REACTION_CHAT, demo::MARA_ID);
+                    }
+                    cx.emit(crate::app_state::AppEvent::Typing);
+                    cx.notify();
+                })
+            })
+        };
+        let row: &'static str = Box::leak(chat_row_selector(REACTION_CHAT).into_boxed_str());
+        let dots: &'static str = Box::leak(chat_typing_selector(REACTION_CHAT).into_boxed_str());
+        typing(&mut visual, true);
+        collect(&mut visual, Some(dots));
+        let row_bounds = visual.debug_bounds(row).expect("chat row");
+        let dot_bounds = visual.debug_bounds(dots).expect("typing dots");
+        assert!(
+            row_bounds.contains(&dot_bounds.origin)
+                && row_bounds.contains(&dot_bounds.bottom_right()),
+            "row {row_bounds:?}, dots {dot_bounds:?}"
+        );
+        typing(&mut visual, false);
+        // Tests have no platform frame loop: deliver the frames the dots wait for.
+        for _ in 0..3 {
+            visual.run_until_parked();
+            visual.update(|window, cx| {
+                window.render_frame(cx);
+                window.simulate_next_frame(cx);
+            });
+        }
+        visual.update(|window, cx| window.render_frame(cx));
+        assert!(
+            visual.debug_bounds(dots).is_none(),
+            "the dots must go when typing stops"
+        );
+    }
+
+    #[gpui_kit::test]
     fn the_typing_bubble_stays_put_when_an_own_message_arrives(cx: &mut TestAppContext) {
         let (handle, app) = mount(cx);
         let mut visual = VisualTestContext::from_window(handle, cx);

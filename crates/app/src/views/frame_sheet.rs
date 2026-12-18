@@ -1,0 +1,136 @@
+//! Plays a multi-frame image by choosing its frame from an [`Animation`]: the view re-renders
+//! only when the frame changes, and keeps playing while the window is inactive. gpui's `img`
+//! instead redraws on every display refresh and stops while the window is inactive.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use gpui_kit::*;
+
+/// How often a [`frame_sheet`] plays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Playback {
+    Forever,
+    /// This many times, then it rests on its first frame.
+    Times(u32),
+}
+
+/// The frames of `image`, each for its own delay, filling the element. An element with a new
+/// `id` starts at the first frame.
+pub fn frame_sheet(
+    id: impl Into<ElementId>,
+    image: Arc<RenderImage>,
+    playback: Playback,
+) -> AnyElement {
+    let ends = frame_ends(&image);
+    let period = ends.last().copied().unwrap_or_default();
+    let shortest = ends
+        .iter()
+        .scan(Duration::ZERO, |start, end| {
+            let delay = *end - *start;
+            *start = *end;
+            Some(delay)
+        })
+        .filter(|delay| !delay.is_zero())
+        .min();
+    let (Some(shortest), true) = (shortest, ends.len() > 1) else {
+        return Frame { image, index: 0 }.into_any_element();
+    };
+    let loops = match playback {
+        Playback::Forever => 1,
+        Playback::Times(times) => times.max(1),
+    };
+    let animation = Animation::new(period * loops).with_max_fps(1. / shortest.as_secs_f32());
+    let animation = match playback {
+        Playback::Forever => animation.repeat(),
+        Playback::Times(_) => animation,
+    };
+    Frame { image, index: 0 }
+        .with_animation(id, animation, move |frame, delta| Frame {
+            index: frame_index(&ends, loops, delta),
+            ..frame
+        })
+        .into_any_element()
+}
+
+/// When each frame ends, from the start of a loop.
+fn frame_ends(image: &RenderImage) -> Vec<Duration> {
+    (0..image.frame_count())
+        .scan(Duration::ZERO, |end, index| {
+            *end += Duration::from(image.delay(index));
+            Some(*end)
+        })
+        .collect()
+}
+
+/// The frame shown `delta` of the way through `loops` loops of frames ending at `ends`.
+fn frame_index(ends: &[Duration], loops: u32, delta: f32) -> usize {
+    let Some(period) = ends.last().filter(|period| !period.is_zero()) else {
+        return 0;
+    };
+    let elapsed = period.mul_f64(f64::from(delta.clamp(0., 1.)) * f64::from(loops));
+    let into_loop = Duration::from_nanos((elapsed.as_nanos() % period.as_nanos()) as u64);
+    ends.partition_point(|end| *end <= into_loop)
+        .min(ends.len() - 1)
+}
+
+#[derive(IntoElement)]
+struct Frame {
+    image: Arc<RenderImage>,
+    index: usize,
+}
+
+impl RenderOnce for Frame {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let Frame { image, index } = self;
+        canvas(
+            |_, _, _| {},
+            move |bounds, _, window, _| {
+                window
+                    .paint_image(bounds, bounds, Corners::default(), image, index, false)
+                    .ok();
+            },
+        )
+        .size_full()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::frame_index;
+
+    fn ms(values: &[u64]) -> Vec<Duration> {
+        values.iter().copied().map(Duration::from_millis).collect()
+    }
+
+    #[test]
+    fn each_frame_shows_for_its_delay_and_the_loop_wraps() {
+        let ends = ms(&[10, 20, 40]);
+        let at = |elapsed_ms: f32| frame_index(&ends, 1, elapsed_ms / 40.);
+        assert_eq!(
+            [at(0.), at(9.), at(10.), at(19.), at(20.), at(39.)],
+            [0, 0, 1, 1, 2, 2]
+        );
+        assert_eq!(at(40.), 0, "a finished loop starts over");
+    }
+
+    #[test]
+    fn a_counted_play_runs_every_loop_and_rests_on_the_first_frame() {
+        let ends = ms(&[10, 20, 30]);
+        assert_eq!(
+            frame_index(&ends, 3, 0.5),
+            1,
+            "halfway is 45 ms: the second frame"
+        );
+        assert_eq!(frame_index(&ends, 3, 0.99), 2);
+        assert_eq!(frame_index(&ends, 3, 1.), 0);
+    }
+
+    #[test]
+    fn a_still_or_empty_image_has_only_its_first_frame() {
+        assert_eq!(frame_index(&[], 1, 0.5), 0);
+        assert_eq!(frame_index(&ms(&[0]), 1, 0.5), 0);
+    }
+}

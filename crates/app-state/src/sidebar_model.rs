@@ -22,7 +22,9 @@ pub const OTHERS_ID: &str = "others";
 pub const MUTED_ID: &str = "muted_chats";
 pub const SECTION_PAGE_SIZE: usize = 5;
 
-pub fn favorites_fallback_name() -> String {
+/// Teams names the system Favorites folder in the app language, whatever name the
+/// folder service stores for it ("Favorites").
+pub fn favorites_name() -> String {
     tr("sidebar.favorites")
 }
 
@@ -242,6 +244,10 @@ pub fn chat_item(chat: &ChatRecord, input: &SectionInput<'_>, folder_id: Option<
         })
         .flatten()
         .filter(|user_id| !is_bot_id(user_id));
+    let shows_time = input
+        .directory
+        .section_settings
+        .enabled(ChatSection::TimeStamps);
     let typing_names = input.typing.names(&chat.id);
     let preview = if typing_names.is_empty() {
         preview_for(chat, me)
@@ -254,8 +260,14 @@ pub fn chat_item(chat: &ChatRecord, input: &SectionInput<'_>, folder_id: Option<
         time_label: chat
             .preview_at
             .or(chat.last_message_at)
+            .filter(|_| shows_time)
+            // Teams writes chat rows as channel rows: the clock today, else the date, no weekday.
             .map(|time| {
-                format::list_time_label(time, input.offset.at(input.now).date_naive(), input.offset)
+                format::channel_time_label(
+                    time,
+                    input.offset.at(input.now).date_naive(),
+                    input.offset,
+                )
             })
             .unwrap_or_default(),
         preview,
@@ -496,14 +508,7 @@ pub fn build_sections(input: &SectionInput<'_>) -> Vec<Section> {
         .iter()
         .map(|folder| {
             let (kind, name) = match folder.kind {
-                FolderKind::Favorites => (
-                    SectionKind::Favorites,
-                    if folder.name.trim().is_empty() {
-                        favorites_fallback_name()
-                    } else {
-                        folder.name.clone()
-                    },
-                ),
+                FolderKind::Favorites => (SectionKind::Favorites, favorites_name()),
                 FolderKind::UserCreated => (SectionKind::Folder, folder.name.clone()),
                 FolderKind::Recent | FolderKind::Meeting | FolderKind::Muted => return None,
             };
@@ -1516,15 +1521,17 @@ mod tests {
     }
 
     #[test]
-    fn favorites_without_a_server_name_say_angeheftet() {
-        let mut favorites = folder("fav", FolderKind::Favorites, &[]);
-        favorites.name = String::new();
-        let directory = Directory {
-            folders: vec![favorites],
-            ..Default::default()
-        };
-        let sections = build_sections(&input(&[], &directory, &HashSet::new()));
-        assert_eq!(sections[0].name, favorites_fallback_name());
+    fn favorites_are_named_in_the_app_language_whatever_the_server_name() {
+        for name in ["", "Favorites"] {
+            let mut favorites = folder("fav", FolderKind::Favorites, &[]);
+            favorites.name = name.to_owned();
+            let directory = Directory {
+                folders: vec![favorites],
+                ..Default::default()
+            };
+            let sections = build_sections(&input(&[], &directory, &HashSet::new()));
+            assert_eq!(sections[0].name, favorites_name());
+        }
     }
 
     #[test]
@@ -1714,6 +1721,28 @@ mod tests {
         let collapsed = HashSet::new();
         let item = chat_item(&chats[0], &input(&chats, &directory, &collapsed), None);
         assert_eq!(item.time_label, "09:30");
+    }
+
+    #[test]
+    fn an_older_chat_shows_its_date_not_its_weekday_as_teams_does() {
+        let mut chats = vec![chat("a", "group", false)];
+        chats[0].last_message_at = Some(Utc.with_ymd_and_hms(2026, 10, 5, 9, 30, 0).unwrap());
+        let directory = Directory::default();
+        let collapsed = HashSet::new();
+        let item = chat_item(&chats[0], &input(&chats, &directory, &collapsed), None);
+        assert_eq!(item.time_label, "Oct 5");
+    }
+
+    #[test]
+    fn the_time_follows_the_teams_timestamps_setting() {
+        let chats = vec![chat("a", "group", false)];
+        let mut directory = Directory::default();
+        directory
+            .section_settings
+            .set(ChatSection::TimeStamps, false);
+        let collapsed = HashSet::new();
+        let item = chat_item(&chats[0], &input(&chats, &directory, &collapsed), None);
+        assert_eq!(item.time_label, "");
     }
 
     #[test]
