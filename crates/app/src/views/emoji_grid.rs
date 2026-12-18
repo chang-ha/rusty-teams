@@ -2,7 +2,9 @@
 //! in the reaction picker: the recent emoji, its sections with every emoticon by its own picture,
 //! the organisation's emoji, a toolbar of section icons, and a play under the pointer.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -38,8 +40,8 @@ pub const EMOJI_SEARCH_LIMIT: usize = 240;
 const SECTION_BAR: f32 = 52.;
 const SECTION_TAB_SIZE: f32 = 26.;
 const SECTION_ICON_SIZE: f32 = 18.;
-/// Teams plays an emoticon, and an organisation's emoji, three times when the pointer lands
-/// on it.
+/// Teams plays an emoticon three times when the pointer lands on it (`fluentAnimationConfig` of
+/// its emoji picker: `{hover: {iterations: 3}}`).
 const HOVER_LOOPS: u32 = 3;
 /// Teams plays an organisation's emoji in its pickers for ten seconds when the emoji comes into
 /// view, once, and for ten seconds under the pointer (`customAnimationConfig` of its emoji
@@ -268,6 +270,7 @@ pub enum PlaySource {
 struct HoverPlay {
     cell: usize,
     source: PlaySource,
+    started: Instant,
     /// Set once a strip has loaded, to hand its frames back when the play ends.
     loaded: Option<Arc<StripImages>>,
     /// A fresh element per play, so it starts at its first frame.
@@ -308,30 +311,80 @@ pub struct EmojiGrid {
     marker: Option<Marker>,
     /// Shown in place of the list when it has no rows.
     empty_message: SharedString,
-    /// When each organisation's emoji, by its section and key, first showed its picture since
-    /// the picker opened or searched: Teams plays it from then on, once.
-    custom_shown: HashMap<(Option<&'static str>, String), Instant>,
+    /// The organisation's emoji that came into view; their cells' paint notes it.
+    custom_views: Rc<RefCell<CustomViews>>,
+    this: WeakEntity<Self>,
     _subscriptions: [Subscription; 2],
 }
 
-/// What an organisation's emoji cell shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CustomPlay {
-    /// Its play under the pointer, which counts its plays.
-    Hover(u64),
-    /// Its play since it came into view.
-    Shown,
-    Still,
+/// The organisation's emoji that came into view since the picker opened or searched, as Teams'
+/// viewport trigger sees them: a cell comes into view when it is painted, not when the list lays
+/// it out ahead of the scroll. It plays for [`CUSTOM_PLAY`] from then, and once it has played
+/// or left the view it stays still, until the picker shows new cells.
+#[derive(Default)]
+struct CustomViews {
+    /// The grid's render passes, to tell a cell painted in each of them from one that left.
+    pass: u64,
+    cells: HashMap<u64, Viewing>,
 }
 
-impl CustomPlay {
-    fn at(hover: Option<u64>, shown: Instant, now: Instant) -> Self {
-        match hover {
-            Some(generation) => CustomPlay::Hover(generation),
-            None if now.duration_since(shown) < CUSTOM_PLAY => CustomPlay::Shown,
-            None => CustomPlay::Still,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Viewing {
+    Playing { since: Instant, painted: u64 },
+    Done,
+}
+
+impl CustomViews {
+    /// Whether cell `id` plays at `now` in the pass that renders it.
+    fn plays(&mut self, id: u64, now: Instant) -> bool {
+        let pass = self.pass;
+        let Some(viewing) = self.cells.get_mut(&id) else {
+            return false;
+        };
+        let Viewing::Playing { since, painted } = *viewing else {
+            return false;
+        };
+        // A cell in view was painted in the pass before this one.
+        let plays = painted + 1 >= pass && now.duration_since(since) < CUSTOM_PLAY;
+        if !plays {
+            *viewing = Viewing::Done;
+        }
+        plays
+    }
+
+    /// Cell `id` was painted in `pass` at `now`. True when it just came into view, so the grid
+    /// renders it again, playing.
+    fn painted(&mut self, id: u64, pass: u64, now: Instant) -> bool {
+        match self.cells.entry(id) {
+            Entry::Vacant(cell) => {
+                cell.insert(Viewing::Playing {
+                    since: now,
+                    painted: pass,
+                });
+                true
+            }
+            Entry::Occupied(mut cell) => {
+                if let Viewing::Playing { painted, .. } = cell.get_mut() {
+                    *painted = pass;
+                }
+                false
+            }
         }
     }
+}
+
+/// Whether an organisation's emoji plays: for [`CUSTOM_PLAY`] from when the pointer landed on it,
+/// and while its time in view lasts. One play runs on from one to the other, as Teams keeps its
+/// animated picture while either lasts.
+fn custom_plays(hovered_since: Option<Instant>, in_view: bool, now: Instant) -> bool {
+    in_view || hovered_since.is_some_and(|since| now.duration_since(since) < CUSTOM_PLAY)
+}
+
+/// The cell of `key` in `section`: the recent emoji and the organisation's are cells of their own.
+fn custom_view_id(section: Option<&'static str>, key: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    (section, key).hash(&mut hasher);
+    hasher.finish()
 }
 
 impl EventEmitter<GridPick> for EmojiGrid {}
@@ -362,7 +415,8 @@ impl EmojiGrid {
             tone_menu: None,
             marker: None,
             empty_message: SharedString::default(),
-            custom_shown: HashMap::new(),
+            custom_views: Rc::default(),
+            this: cx.weak_entity(),
             _subscriptions: [images, released],
         }
     }
@@ -404,7 +458,7 @@ impl EmojiGrid {
         }
         if !keep_scroll {
             // A new search or a reopened picker shows new cells, which come into view again.
-            self.custom_shown.clear();
+            self.custom_views.borrow_mut().cells.clear();
         }
         self.chosen_section = None;
         let play = self.playing.take();
@@ -476,6 +530,7 @@ impl EmojiGrid {
                 HoverPlay {
                     cell,
                     source,
+                    started: Instant::now(),
                     loaded: None,
                     generation: self.plays,
                 }
@@ -486,19 +541,6 @@ impl EmojiGrid {
         let previous = std::mem::replace(&mut self.playing, next);
         release_play(previous, cx);
         cx.notify();
-    }
-
-    /// When the cell of `key` in `section` first showed its picture: `now` the first time.
-    fn custom_shown_at(
-        &mut self,
-        section: Option<&'static str>,
-        key: &str,
-        now: Instant,
-    ) -> Instant {
-        *self
-            .custom_shown
-            .entry((section, key.to_owned()))
-            .or_insert(now)
     }
 
     /// The section heading above `row`, None in a search's finds.
@@ -578,30 +620,41 @@ impl EmojiGrid {
                 .into_any_element();
         };
         let now = Instant::now();
-        let section = self.section_of(cell / EMOJI_COLUMNS);
-        let shown = self.custom_shown_at(section, key, now);
-        let picture = match CustomPlay::at(self.play_generation(cell), shown, now) {
-            CustomPlay::Hover(generation) => frame_sheet(
-                ("emoji-grid-custom-play", generation as usize),
-                image,
-                Playback::For(CUSTOM_PLAY),
-            ),
-            CustomPlay::Shown => {
-                // A fresh element per showing, so it starts at the first frame.
-                let mut hasher = DefaultHasher::new();
-                shown.hash(&mut hasher);
-                frame_sheet(
-                    ("emoji-grid-custom-shown", hasher.finish() as usize),
-                    image,
-                    Playback::For(CUSTOM_PLAY),
-                )
-            }
-            CustomPlay::Still => still_frame(image),
+        let id = custom_view_id(self.section_of(cell / EMOJI_COLUMNS), key);
+        let (in_view, pass) = {
+            let mut views = self.custom_views.borrow_mut();
+            (views.plays(id, now), views.pass)
         };
+        let hovered_since = self
+            .playing
+            .as_ref()
+            .filter(|play| play.cell == cell)
+            .map(|play| play.started);
+        // One element while it plays, so a play in view runs on under the pointer.
+        let picture = if custom_plays(hovered_since, in_view, now) {
+            frame_sheet("emoji-grid-custom-play", image, Playback::Forever)
+        } else {
+            still_frame(image)
+        };
+        let (views, grid) = (self.custom_views.clone(), self.this.clone());
+        let seen = canvas(
+            |_, _, _| {},
+            move |_, _, _, cx| {
+                if views.borrow_mut().painted(id, pass, Instant::now()) {
+                    cx.defer(move |cx| {
+                        grid.update(cx, |_, cx| cx.notify()).ok();
+                    });
+                }
+            },
+        )
+        .absolute()
+        .size_full();
         div()
+            .relative()
             .size(px(EMOTICON_SIZE))
             .flex_none()
             .child(picture)
+            .child(seen)
             .into_any_element()
     }
 
@@ -800,6 +853,7 @@ impl EmojiGrid {
 
 impl Render for EmojiGrid {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.custom_views.borrow_mut().pass += 1;
         if self.rows.is_empty() {
             return div()
                 .size_full()
@@ -837,8 +891,9 @@ impl Render for EmojiGrid {
 #[cfg(test)]
 mod tests {
     use super::{
-        CUSTOM_LABEL, CUSTOM_PLAY, CustomPlay, EMOJI_COLUMNS, EmojiRow, PickerItem, PlaySource,
-        RECENT_LABEL, active_section, browse_rows, emoji_rows, emoji_sections,
+        CUSTOM_LABEL, CUSTOM_PLAY, CustomViews, EMOJI_COLUMNS, EmojiRow, PickerItem, PlaySource,
+        RECENT_LABEL, active_section, browse_rows, custom_plays, custom_view_id, emoji_rows,
+        emoji_sections,
     };
     use crate::emoticons;
     use std::time::{Duration, Instant};
@@ -983,19 +1038,53 @@ mod tests {
     }
 
     #[test]
-    fn an_organisations_emoji_plays_ten_seconds_once_shown_and_ten_under_the_pointer() {
-        let shown = Instant::now();
-        let later = |seconds| shown + Duration::from_secs(seconds);
-        assert_eq!(CustomPlay::at(None, shown, later(0)), CustomPlay::Shown);
-        assert_eq!(CustomPlay::at(None, shown, later(9)), CustomPlay::Shown);
-        assert_eq!(
-            CustomPlay::at(None, shown, shown + CUSTOM_PLAY),
-            CustomPlay::Still
+    fn an_organisations_emoji_plays_from_its_first_paint_until_it_leaves_the_view_or_time_is_up() {
+        let mut views = CustomViews::default();
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        views.pass = 1;
+        assert!(
+            !views.plays(7, at(0)),
+            "laid out ahead of the scroll, it has not come into view"
         );
-        assert_eq!(
-            CustomPlay::at(Some(4), shown, later(30)),
-            CustomPlay::Hover(4),
-            "the pointer plays it again whenever"
+        assert!(views.painted(7, 1, at(0)), "painted, it renders again");
+        views.pass = 2;
+        assert!(views.plays(7, at(1)));
+        assert!(!views.painted(7, 2, at(1)));
+        views.pass = 3;
+        assert!(views.plays(7, at(2)));
+        // Pass 3 did not paint it: it scrolled out of view.
+        views.pass = 5;
+        assert!(!views.plays(7, at(3)), "once it left, it stays still");
+        assert!(
+            !views.painted(7, 5, at(3)),
+            "and coming back does not start it over"
+        );
+        views.pass = 6;
+        assert!(!views.plays(7, at(3)));
+        views.painted(8, 6, at(0));
+        views.pass = 7;
+        assert!(views.plays(8, at(9)));
+        views.painted(8, 7, at(9));
+        views.pass = 8;
+        assert!(
+            !views.plays(8, start + CUSTOM_PLAY),
+            "ten seconds, then still"
+        );
+    }
+
+    #[test]
+    fn the_pointer_plays_an_organisations_emoji_for_ten_seconds_and_a_play_in_view_runs_on() {
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        assert!(custom_plays(Some(start), false, at(9)));
+        assert!(!custom_plays(Some(start), false, start + CUSTOM_PLAY));
+        assert!(custom_plays(None, true, at(30)));
+        assert!(!custom_plays(None, false, at(0)));
+        assert_ne!(
+            custom_view_id(Some(RECENT_LABEL), "party;0-demo"),
+            custom_view_id(Some(CUSTOM_LABEL), "party;0-demo"),
+            "its cell among the recent emoji is a cell of its own"
         );
     }
 
@@ -1061,33 +1150,90 @@ mod tests {
         let store = Arc::new(Store::open_in_memory().unwrap());
         let app = cx.new(|_| AppState::new(store, Mode::default()));
         let grid = cx.new(|cx| EmojiGrid::new(app.clone(), cx));
-        let (party, first, later) = (
-            "party;0-demo-party",
-            Instant::now(),
-            Instant::now() + Duration::from_secs(3),
-        );
-        let custom = Some(CUSTOM_LABEL);
+        let party = custom_view_id(Some(CUSTOM_LABEL), "party;0-demo-party");
         cx.update(|cx| {
             grid.update(cx, |grid, cx| {
-                assert_eq!(grid.custom_shown_at(custom, party, first), first);
-                assert_eq!(
-                    grid.custom_shown_at(custom, party, later),
-                    first,
-                    "scrolled back into view, it does not start over"
+                assert!(
+                    grid.custom_views
+                        .borrow_mut()
+                        .painted(party, 1, Instant::now())
                 );
-                assert_eq!(
-                    grid.custom_shown_at(Some(RECENT_LABEL), party, later),
-                    later,
-                    "its cell among the recent emoji is a cell of its own"
-                );
-                // Its picture loading into the rows keeps what showed.
+                // The organisation's emoji loading into the rows keeps what came into view.
                 let rows = vec![EmojiRow::Header(CUSTOM_LABEL)];
                 grid.set_rows(rows.clone(), "", true, cx);
-                assert_eq!(grid.custom_shown_at(custom, party, later), first);
-                // Reopened, the picker shows it anew.
+                assert!(grid.custom_views.borrow().cells.contains_key(&party));
+                // Reopened or searched, the picker shows its cells anew.
                 grid.set_rows(rows, "", false, cx);
-                assert_eq!(grid.custom_shown_at(custom, party, later), later);
+                assert!(grid.custom_views.borrow().cells.is_empty());
             });
+        });
+    }
+
+    #[gpui_kit::test]
+    fn an_organisations_emoji_comes_into_view_when_its_cell_is_painted(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use super::{AppState, EmojiGrid, Viewing};
+        use crate::app_state::Mode;
+        use crate::data::ImageEntry;
+        use gpui_kit::AppContext as _;
+        use image::codecs::gif::{GifEncoder, Repeat};
+        use image::{Delay, Frame, Rgba, RgbaImage};
+        use std::sync::Arc;
+        use store::Store;
+
+        let key = "party;0-demo-party";
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("party.gif");
+        {
+            let file = std::fs::File::create(&path).unwrap();
+            let mut encoder = GifEncoder::new(file);
+            encoder.set_repeat(Repeat::Infinite).unwrap();
+            for shade in [0, 255] {
+                let picture = RgbaImage::from_pixel(8, 8, Rgba([shade, 0, 0, 255]));
+                let delay = Delay::from_numer_denom_ms(100, 1);
+                encoder
+                    .encode_frame(Frame::from_parts(picture, 0, 0, delay))
+                    .unwrap();
+            }
+        }
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let (grid, cx) = cx.add_window_view(|_, cx| {
+            let app = cx.new(|_| AppState::new(store.clone(), Mode::default()));
+            app.update(cx, |state, _| {
+                let url = chatsvc::custom_emoji(key).unwrap().image_url();
+                let entry = ImageEntry {
+                    path: path.clone(),
+                    size: Some((8, 8)),
+                };
+                state.directory.images.insert(url, entry);
+            });
+            EmojiGrid::new(app, cx)
+        });
+        cx.update(|_, cx| {
+            grid.update(cx, |grid, cx| {
+                let rows = vec![
+                    EmojiRow::Header(CUSTOM_LABEL),
+                    EmojiRow::Cells(vec![PickerItem::Custom(key.to_owned())]),
+                ];
+                grid.set_rows(rows, "", false, cx);
+            })
+        });
+        let cell = custom_view_id(Some(CUSTOM_LABEL), key);
+        // Its picture loads, then its cell paints and renders again, playing.
+        for _ in 0..4 {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        cx.update(|_, cx| {
+            let grid = grid.read(cx);
+            let views = grid.custom_views.borrow();
+            assert!(
+                matches!(views.cells.get(&cell), Some(Viewing::Playing { .. })),
+                "{:?}",
+                views.cells.get(&cell)
+            );
         });
     }
 }

@@ -14,9 +14,6 @@ pub enum Playback {
     Forever,
     /// This many times, then it rests on its first frame.
     Times(u32),
-    /// Loop after loop for this long, then it rests on its first frame, as Teams plays a GIF
-    /// for a set time.
-    For(Duration),
 }
 
 /// The frames of `image`, each for its own delay, fitted into the element. An element with a
@@ -43,7 +40,7 @@ pub fn frame_sheet(
     let animation = Animation::new(length).with_max_fps(2. / shortest.as_secs_f32());
     let animation = match playback {
         Playback::Forever => animation.repeat(),
-        Playback::Times(_) | Playback::For(_) => animation,
+        Playback::Times(_) => animation,
     };
     Frame { image, index: 0 }
         .with_animation(id, animation, move |frame, delta| Frame {
@@ -89,7 +86,6 @@ fn play_length(period: Duration, playback: Playback) -> Duration {
     match playback {
         Playback::Forever => period,
         Playback::Times(times) => period * times.max(1),
-        Playback::For(length) => length,
     }
 }
 
@@ -173,27 +169,6 @@ mod tests {
         );
         assert_eq!(frame_index(&ends, three, 0.99), 2);
         assert_eq!(frame_index(&ends, three, 1.), 0);
-    }
-
-    #[test]
-    fn a_timed_play_loops_until_its_time_is_up_and_rests_on_the_first_frame() {
-        let ends = ms(&[10, 20, 40]);
-        let ten_loops_and_a_half = Playback::For(Duration::from_millis(420));
-        assert_eq!(
-            frame_index(&ends, ten_loops_and_a_half, 0.5),
-            1,
-            "210 ms is 10 ms into the sixth loop"
-        );
-        assert_eq!(
-            frame_index(&ends, ten_loops_and_a_half, 0.55),
-            2,
-            "231 ms is 31 ms into the sixth loop"
-        );
-        assert_eq!(
-            frame_index(&ends, ten_loops_and_a_half, 1.),
-            0,
-            "cut in the middle of a loop, it still rests on the first frame"
-        );
     }
 
     #[test]

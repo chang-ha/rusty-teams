@@ -291,8 +291,11 @@ impl ReactionPicker {
     ) {
         match event {
             InputEvent::Change => {
-                self.query = input.read(cx).value().trim().to_owned();
-                self.refresh_rows(false, cx);
+                let query = input.read(cx).value().trim().to_owned();
+                if query != self.query {
+                    self.query = query;
+                    self.refresh_rows(false, cx);
+                }
             }
             InputEvent::PressEnter { .. } => {
                 let first = self.grid.read(cx).first_item();
