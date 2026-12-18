@@ -100,9 +100,12 @@ pub fn sheet_frames(svg: &str, highlight: Option<u32>, side: u32) -> Result<Vec<
     let tree = usvg::Tree::from_str(&svg, &usvg::Options::default()).map_err(|e| e.to_string())?;
     let size = tree.size();
     let side = side.max(1);
-    let count = ((size.height() / size.width()).round() as u32).max(1);
-    let mut sheet =
-        tiny_skia::Pixmap::new(side, side * count).ok_or("typing balls sheet too large")?;
+    let shown = ((size.height() / size.width()).round() as u32).clamp(1, STEPS);
+    // Only the frames Teams shows are drawn; the pixmap clips the rest.
+    let mut sheet = side
+        .checked_mul(shown)
+        .and_then(|height| tiny_skia::Pixmap::new(side, height))
+        .ok_or("typing balls sheet too large")?;
     let scale = side as f32 / size.width();
     resvg::render(
         &tree,
@@ -110,7 +113,7 @@ pub fn sheet_frames(svg: &str, highlight: Option<u32>, side: u32) -> Result<Vec<
         &mut sheet.as_mut(),
     );
     let delay = Delay::from_numer_denom_ms(LOOP.as_millis() as u32, STEPS);
-    Ok((0..count.min(STEPS))
+    Ok((0..shown)
         .map(|index| {
             let frame = RgbaImage::from_fn(side, side, |x, y| {
                 let pixel = sheet

@@ -58,6 +58,7 @@ use super::avatar::{bot_tile, member_stack, person_avatar};
 use super::channel_tabs::ChannelPane;
 use super::composer::{Composer, ComposerEvent, Outgoing};
 use super::find_panel::{FIND_PANEL_WIDTH, FindPanel};
+use super::frame_sheet::{Playback, frame_sheet};
 use super::group_name::GroupNameSlot;
 use super::message_actions::{Action, DelegateEntry, MessageMenu};
 use super::message_context_menu::OpenContextMenu;
@@ -2518,10 +2519,7 @@ pub(crate) fn typing_balls(
     let palette = theme::palette();
     let source = TypingBallsSource::new(palette.shade, palette.accent, window.scale_factor());
     let balls = match window.use_asset::<TypingBallsLoader>(&source, cx) {
-        Some(Ok(sheet)) => img(ImageSource::Render(sheet))
-            .id(id.into())
-            .size_full()
-            .into_any_element(),
+        Some(Ok(sheet)) => frame_sheet(id, sheet, Playback::Forever),
         _ => typing_dots(fallback).into_any_element(),
     };
     div()
