@@ -25,19 +25,13 @@ pub fn frame_sheet(
 ) -> AnyElement {
     let ends = frame_ends(&image);
     let period = ends.last().copied().unwrap_or_default();
-    let shortest = (0..image.frame_count())
-        .map(|index| shown_for(image.delay(index).into()))
-        .min();
-    let (Some(shortest), true) = (shortest, ends.len() > 1) else {
+    let (Some(tick), length) = (frame_tick(&image), play_length(period, playback)) else {
         return Frame { image, index: 0 }.into_any_element();
     };
-    let length = play_length(period, playback);
     if length.is_zero() {
         return Frame { image, index: 0 }.into_any_element();
     }
-    // A redraw comes one interval after the last plus the wait for the display, so sampling at
-    // the frame rate would skip about one frame in five; twice that shows every frame.
-    let animation = Animation::new(length).with_max_fps(2. / shortest.as_secs_f32());
+    let animation = Animation::new(length).with_max_fps(1. / tick.as_secs_f32());
     let animation = match playback {
         Playback::Forever => animation.repeat(),
         Playback::Times(_) => animation,
@@ -53,6 +47,26 @@ pub fn frame_sheet(
 /// The first frame of `image`, fitted into the element: what a [`frame_sheet`] rests on.
 pub fn still_frame(image: Arc<RenderImage>) -> AnyElement {
     Frame { image, index: 0 }.into_any_element()
+}
+
+/// The frame of `image` shown `elapsed` into a play that loops for as long as its caller lets it,
+/// fitted into the element: for pictures that a caller plays on its own clock.
+pub fn frame_after(image: Arc<RenderImage>, elapsed: Duration) -> AnyElement {
+    let index = frame_at(&frame_ends(&image), elapsed);
+    Frame { image, index }.into_any_element()
+}
+
+/// How often `image` has to be drawn to show every frame, None for a still picture. A redraw
+/// comes one interval after the last plus the wait for the display, so sampling at the frame
+/// rate would skip about one frame in five; twice that shows every frame.
+pub fn frame_tick(image: &RenderImage) -> Option<Duration> {
+    if image.frame_count() < 2 {
+        return None;
+    }
+    (0..image.frame_count())
+        .map(|index| shown_for(image.delay(index).into()))
+        .min()
+        .map(|shortest| shortest / 2)
 }
 
 /// How long one loop of `image`'s frames lasts.
@@ -99,7 +113,17 @@ fn frame_index(ends: &[Duration], playback: Playback, delta: f32) -> usize {
     if delta >= 1. && playback != Playback::Forever {
         return 0;
     }
-    let elapsed = play_length(*period, playback).mul_f64(f64::from(delta));
+    frame_at(
+        ends,
+        play_length(*period, playback).mul_f64(f64::from(delta)),
+    )
+}
+
+/// The frame shown `elapsed` into frames that end at `ends`, loop after loop.
+fn frame_at(ends: &[Duration], elapsed: Duration) -> usize {
+    let Some(period) = ends.last().filter(|period| !period.is_zero()) else {
+        return 0;
+    };
     let into_loop = Duration::from_nanos((elapsed.as_nanos() % period.as_nanos()) as u64);
     ends.partition_point(|end| *end <= into_loop)
         .min(ends.len() - 1)

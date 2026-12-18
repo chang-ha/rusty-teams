@@ -14,7 +14,7 @@ use gpui_kit::component::{h_flex, tooltip::Tooltip, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::frame_sheet::{Playback, frame_sheet, still_frame};
+use super::frame_sheet::{Playback, frame_after, frame_sheet, frame_tick, still_frame};
 use super::image_memory::{bounded, load_path, release};
 use super::skin_tone_choices::{tone_badge, tone_choices};
 use super::widgets::symbol;
@@ -313,6 +313,8 @@ pub struct EmojiGrid {
     empty_message: SharedString,
     /// The organisation's emoji that came into view; their cells' paint notes it.
     custom_views: Rc<RefCell<CustomViews>>,
+    /// The next render the organisation's emoji that play are due.
+    custom_wake: Option<(Instant, Task<()>)>,
     this: WeakEntity<Self>,
     _subscriptions: [Subscription; 2],
 }
@@ -320,64 +322,96 @@ pub struct EmojiGrid {
 /// The organisation's emoji that came into view since the picker opened or searched, as Teams'
 /// viewport trigger sees them: a cell comes into view when it is painted, not when the list lays
 /// it out ahead of the scroll. It plays for [`CUSTOM_PLAY`] from then, and once it has played
-/// or left the view it stays still, until the picker shows new cells.
+/// or left the view it stays still, until the picker shows new cells. The grid counts its paints
+/// to tell a cell painted each time from one that left; a cell notes the count it rendered with.
 #[derive(Default)]
 struct CustomViews {
-    /// The grid's render passes, to tell a cell painted in each of them from one that left.
-    pass: u64,
+    /// How many times the grid has been painted.
+    paints: u64,
     cells: HashMap<u64, Viewing>,
+    /// Since when each cell's picture plays, and the paint count it last rendered with: one play
+    /// runs on while the play in view and the play under the pointer follow each other.
+    plays: HashMap<u64, (Instant, u64)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Viewing {
-    Playing { since: Instant, painted: u64 },
+    InView { since: Instant, painted: u64 },
     Done,
 }
 
 impl CustomViews {
-    /// Whether cell `id` plays at `now` in the pass that renders it.
-    fn plays(&mut self, id: u64, now: Instant) -> bool {
-        let pass = self.pass;
-        let Some(viewing) = self.cells.get_mut(&id) else {
-            return false;
+    /// Since when cell `id` has been in view, as it renders at `now`; None once its play in view
+    /// is over.
+    fn in_view_since(&mut self, id: u64, now: Instant) -> Option<Instant> {
+        let paints = self.paints;
+        let viewing = self.cells.get_mut(&id)?;
+        let Viewing::InView { since, painted } = *viewing else {
+            return None;
         };
-        let Viewing::Playing { since, painted } = *viewing else {
-            return false;
-        };
-        // A cell in view was painted in the pass before this one.
-        let plays = painted + 1 >= pass && now.duration_since(since) < CUSTOM_PLAY;
-        if !plays {
+        // A cell in view was painted the last time the grid was.
+        if painted + 1 == paints && now.duration_since(since) < CUSTOM_PLAY {
+            Some(since)
+        } else {
             *viewing = Viewing::Done;
+            None
         }
-        plays
     }
 
-    /// Cell `id` was painted in `pass` at `now`. True when it just came into view, so the grid
-    /// renders it again, playing.
-    fn painted(&mut self, id: u64, pass: u64, now: Instant) -> bool {
+    /// Cell `id`, rendered with paint count `rendered`, was painted at `now`. True when it just
+    /// came into view, so the grid renders it again, playing.
+    fn painted(&mut self, id: u64, rendered: u64, now: Instant) -> bool {
         match self.cells.entry(id) {
             Entry::Vacant(cell) => {
-                cell.insert(Viewing::Playing {
+                cell.insert(Viewing::InView {
                     since: now,
-                    painted: pass,
+                    painted: rendered,
                 });
                 true
             }
             Entry::Occupied(mut cell) => {
-                if let Viewing::Playing { painted, .. } = cell.get_mut() {
-                    *painted = pass;
+                if let Viewing::InView { painted, .. } = cell.get_mut() {
+                    *painted = rendered;
                 }
                 false
             }
         }
     }
+
+    /// Since when cell `id`'s picture plays, given since when the triggers that play it now
+    /// started; None when none does. A play that rendered the last time runs on.
+    fn play_since(&mut self, id: u64, triggered: Option<Instant>) -> Option<Instant> {
+        let Some(triggered) = triggered else {
+            self.plays.remove(&id);
+            return None;
+        };
+        let paints = self.paints;
+        let play = self.plays.entry(id).or_insert((triggered, paints));
+        if play.1 + 1 < paints {
+            *play = (triggered, paints);
+        }
+        play.1 = paints;
+        Some(play.0)
+    }
+
+    fn clear(&mut self) {
+        self.cells.clear();
+        self.plays.clear();
+    }
 }
 
-/// Whether an organisation's emoji plays: for [`CUSTOM_PLAY`] from when the pointer landed on it,
-/// and while its time in view lasts. One play runs on from one to the other, as Teams keeps its
-/// animated picture while either lasts.
-fn custom_plays(hovered_since: Option<Instant>, in_view: bool, now: Instant) -> bool {
-    in_view || hovered_since.is_some_and(|since| now.duration_since(since) < CUSTOM_PLAY)
+/// Since when the triggers that play an organisation's emoji started: the pointer for
+/// [`CUSTOM_PLAY`] from when it landed, and its time in view.
+fn custom_triggered(
+    hovered_since: Option<Instant>,
+    in_view_since: Option<Instant>,
+    now: Instant,
+) -> Option<Instant> {
+    let hovered = hovered_since.filter(|since| now.duration_since(*since) < CUSTOM_PLAY);
+    match (hovered, in_view_since) {
+        (Some(hovered), Some(in_view)) => Some(hovered.min(in_view)),
+        (hovered, in_view) => hovered.or(in_view),
+    }
 }
 
 /// The cell of `key` in `section`: the recent emoji and the organisation's are cells of their own.
@@ -416,11 +450,13 @@ impl EmojiGrid {
             marker: None,
             empty_message: SharedString::default(),
             custom_views: Rc::default(),
+            custom_wake: None,
             this: cx.weak_entity(),
             _subscriptions: [images, released],
         }
     }
 
+    #[cfg(test)]
     pub fn rows(&self) -> &[EmojiRow] {
         &self.rows
     }
@@ -458,7 +494,7 @@ impl EmojiGrid {
         }
         if !keep_scroll {
             // A new search or a reopened picker shows new cells, which come into view again.
-            self.custom_views.borrow_mut().cells.clear();
+            self.custom_views.borrow_mut().clear();
         }
         self.chosen_section = None;
         let play = self.playing.take();
@@ -543,6 +579,17 @@ impl EmojiGrid {
         cx.notify();
     }
 
+    /// Counts the grid's paints, which tell the organisation's emoji in view from those that left.
+    fn paint_counter(&self) -> impl IntoElement {
+        let views = self.custom_views.clone();
+        canvas(
+            |_, _, _| {},
+            move |_, _, _, _| views.borrow_mut().paints += 1,
+        )
+        .absolute()
+        .size_0()
+    }
+
     /// The section heading above `row`, None in a search's finds.
     fn section_of(&self, row: usize) -> Option<&'static str> {
         self.rows[..row].iter().rev().find_map(|row| match row {
@@ -551,6 +598,7 @@ impl EmojiGrid {
         })
     }
 
+    #[cfg(test)]
     fn play_generation(&self, cell: usize) -> Option<u64> {
         self.playing
             .as_ref()
@@ -601,7 +649,7 @@ impl EmojiGrid {
         key: &str,
         cell: usize,
         window: &mut Window,
-        cx: &mut App,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
         let Some(emoji) = chatsvc::custom_emoji(key) else {
             return div().into_any_element();
@@ -621,26 +669,29 @@ impl EmojiGrid {
         };
         let now = Instant::now();
         let id = custom_view_id(self.section_of(cell / EMOJI_COLUMNS), key);
-        let (in_view, pass) = {
-            let mut views = self.custom_views.borrow_mut();
-            (views.plays(id, now), views.pass)
-        };
         let hovered_since = self
             .playing
             .as_ref()
             .filter(|play| play.cell == cell)
             .map(|play| play.started);
-        // One element while it plays, so a play in view runs on under the pointer.
-        let picture = if custom_plays(hovered_since, in_view, now) {
-            frame_sheet("emoji-grid-custom-play", image, Playback::Forever)
-        } else {
-            still_frame(image)
+        let (rendered, started) = {
+            let mut views = self.custom_views.borrow_mut();
+            let in_view_since = views.in_view_since(id, now);
+            let triggered = custom_triggered(hovered_since, in_view_since, now);
+            (views.paints, views.play_since(id, triggered))
+        };
+        let picture = match started.zip(frame_tick(&image)) {
+            Some((started, tick)) => {
+                self.wake_in(tick, now, cx);
+                frame_after(image, now.duration_since(started))
+            }
+            None => still_frame(image),
         };
         let (views, grid) = (self.custom_views.clone(), self.this.clone());
         let seen = canvas(
             |_, _, _| {},
             move |_, _, _, cx| {
-                if views.borrow_mut().painted(id, pass, Instant::now()) {
+                if views.borrow_mut().painted(id, rendered, Instant::now()) {
                     cx.defer(move |cx| {
                         grid.update(cx, |_, cx| cx.notify()).ok();
                     });
@@ -656,6 +707,24 @@ impl EmojiGrid {
             .child(picture)
             .child(seen)
             .into_any_element()
+    }
+
+    /// Renders the grid again in `delay` unless an earlier render is due: one clock for all the
+    /// organisation's emoji that play, at the pace of the quickest, instead of one per picture.
+    fn wake_in(&mut self, delay: Duration, now: Instant, cx: &mut Context<Self>) {
+        let due = now + delay;
+        if self
+            .custom_wake
+            .as_ref()
+            .is_some_and(|(pending, _)| *pending > now && *pending <= due)
+        {
+            return;
+        }
+        let wake = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        });
+        self.custom_wake = Some((due, wake));
     }
 
     fn cell(
@@ -853,7 +922,6 @@ impl EmojiGrid {
 
 impl Render for EmojiGrid {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.custom_views.borrow_mut().pass += 1;
         if self.rows.is_empty() {
             return div()
                 .size_full()
@@ -884,6 +952,7 @@ impl Render for EmojiGrid {
                 grid.child(self.section_tabs(sections, cx))
             })
             .children(self.tone_menu(cx))
+            .child(self.paint_counter())
             .into_any_element()
     }
 }
@@ -892,7 +961,7 @@ impl Render for EmojiGrid {
 mod tests {
     use super::{
         CUSTOM_LABEL, CUSTOM_PLAY, CustomViews, EMOJI_COLUMNS, EmojiRow, PickerItem, PlaySource,
-        RECENT_LABEL, active_section, browse_rows, custom_plays, custom_view_id, emoji_rows,
+        RECENT_LABEL, active_section, browse_rows, custom_triggered, custom_view_id, emoji_rows,
         emoji_sections,
     };
     use crate::emoticons;
@@ -1042,45 +1111,90 @@ mod tests {
         let mut views = CustomViews::default();
         let start = Instant::now();
         let at = |seconds| start + Duration::from_secs(seconds);
-        views.pass = 1;
-        assert!(
-            !views.plays(7, at(0)),
+        // A frame renders with the paint count so far, then paints the cells and the grid.
+        assert_eq!(
+            views.in_view_since(7, at(0)),
+            None,
             "laid out ahead of the scroll, it has not come into view"
         );
-        assert!(views.painted(7, 1, at(0)), "painted, it renders again");
-        views.pass = 2;
-        assert!(views.plays(7, at(1)));
-        assert!(!views.painted(7, 2, at(1)));
-        views.pass = 3;
-        assert!(views.plays(7, at(2)));
-        // Pass 3 did not paint it: it scrolled out of view.
-        views.pass = 5;
-        assert!(!views.plays(7, at(3)), "once it left, it stays still");
         assert!(
-            !views.painted(7, 5, at(3)),
+            views.painted(7, views.paints, at(0)),
+            "painted, it renders again"
+        );
+        views.paints += 1;
+        assert_eq!(views.in_view_since(7, at(1)), Some(start));
+        assert_eq!(
+            views.in_view_since(7, at(1)),
+            Some(start),
+            "a second layout before the paint changes nothing"
+        );
+        assert!(!views.painted(7, views.paints, at(1)));
+        views.paints += 1;
+        assert_eq!(views.in_view_since(7, at(2)), Some(start));
+        // This frame paints the grid but not the cell: it scrolled out of view.
+        views.paints += 1;
+        assert_eq!(
+            views.in_view_since(7, at(3)),
+            None,
+            "once it left, it stays still"
+        );
+        assert!(
+            !views.painted(7, views.paints, at(3)),
             "and coming back does not start it over"
         );
-        views.pass = 6;
-        assert!(!views.plays(7, at(3)));
-        views.painted(8, 6, at(0));
-        views.pass = 7;
-        assert!(views.plays(8, at(9)));
-        views.painted(8, 7, at(9));
-        views.pass = 8;
-        assert!(
-            !views.plays(8, start + CUSTOM_PLAY),
+        views.paints += 1;
+        assert_eq!(views.in_view_since(7, at(3)), None);
+        views.painted(8, views.paints, at(0));
+        views.paints += 1;
+        assert_eq!(views.in_view_since(8, at(9)), Some(start));
+        views.painted(8, views.paints, at(9));
+        views.paints += 1;
+        assert_eq!(
+            views.in_view_since(8, start + CUSTOM_PLAY),
+            None,
             "ten seconds, then still"
         );
     }
 
     #[test]
-    fn the_pointer_plays_an_organisations_emoji_for_ten_seconds_and_a_play_in_view_runs_on() {
+    fn one_play_runs_on_from_the_view_to_the_pointer_and_starts_over_after_a_rest() {
+        let mut views = CustomViews::default();
         let start = Instant::now();
         let at = |seconds| start + Duration::from_secs(seconds);
-        assert!(custom_plays(Some(start), false, at(9)));
-        assert!(!custom_plays(Some(start), false, start + CUSTOM_PLAY));
-        assert!(custom_plays(None, true, at(30)));
-        assert!(!custom_plays(None, false, at(0)));
+        assert_eq!(
+            custom_triggered(Some(at(3)), Some(start), at(4)),
+            Some(start)
+        );
+        assert_eq!(
+            custom_triggered(Some(at(3)), None, at(12)),
+            Some(at(3)),
+            "the pointer's ten seconds outlast the view's"
+        );
+        assert_eq!(
+            custom_triggered(Some(start), None, start + CUSTOM_PLAY),
+            None
+        );
+        assert_eq!(views.play_since(7, Some(start)), Some(start));
+        views.paints += 1;
+        assert_eq!(
+            views.play_since(7, Some(at(3))),
+            Some(start),
+            "the play in view runs on under the pointer"
+        );
+        views.paints += 1;
+        assert_eq!(views.play_since(7, None), None);
+        views.paints += 1;
+        assert_eq!(
+            views.play_since(7, Some(at(20))),
+            Some(at(20)),
+            "after a rest it starts at its first frame"
+        );
+        views.paints += 3;
+        assert_eq!(
+            views.play_since(7, Some(at(30))),
+            Some(at(30)),
+            "so does a play that was not drawn for a while"
+        );
         assert_ne!(
             custom_view_id(Some(RECENT_LABEL), "party;0-demo"),
             custom_view_id(Some(CUSTOM_LABEL), "party;0-demo"),
@@ -1230,7 +1344,7 @@ mod tests {
             let grid = grid.read(cx);
             let views = grid.custom_views.borrow();
             assert!(
-                matches!(views.cells.get(&cell), Some(Viewing::Playing { .. })),
+                matches!(views.cells.get(&cell), Some(Viewing::InView { .. })),
                 "{:?}",
                 views.cells.get(&cell)
             );
