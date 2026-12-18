@@ -924,10 +924,36 @@ mod keys {
         let composer = typist.composer.clone();
         typist.act(|window, cx| {
             composer.update(cx, |composer, cx| {
-                composer.insert_emoji("\u{1F44D}", window, cx)
+                composer.insert_emoji("\u{1F44D}", None, window, cx)
             });
         });
         assert_eq!(typist.value(), "a\u{1F44D}b");
+    }
+
+    #[gpui_kit::test]
+    fn a_picked_emoticon_lands_at_the_cursor_and_is_sent_by_its_id(cx: &mut TestAppContext) {
+        let mut typist = typist(cx);
+        typist.type_text("ab");
+        typist.press("left");
+        let composer = typist.composer.clone();
+        typist.act(|window, cx| {
+            composer.update(cx, |composer, cx| {
+                composer.insert_emoji("\u{1F642}", Some("stingray"), window, cx)
+            });
+        });
+        assert_eq!(typist.value(), "a\u{1F642}b");
+        typist.type_text("\u{1F642}");
+        let html = typist.cx.update(|cx| {
+            composer
+                .update(cx, |composer, cx| composer.outgoing(cx))
+                .expect("a message")
+                .html()
+        });
+        assert!(
+            html.find("itemid=\"stingray\"").unwrap() < html.find("itemid=\"smile\"").unwrap(),
+            "the pick goes by its id, the typed glyph by its glyph: {html}"
+        );
+        assert!(!html.contains("data-emoticon"));
     }
 
     #[gpui_kit::test]

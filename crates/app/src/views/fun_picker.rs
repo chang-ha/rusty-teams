@@ -1,6 +1,6 @@
 use crate::views::image_memory::bounded;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::base::PopoverState;
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -14,31 +14,40 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use teams_core::Gif;
 
+use super::emoji_popup::custom_image;
 use super::skin_tone_choices::{tone_badge, tone_choices};
+use super::widgets::symbol;
 use crate::active_locale::ActiveLocale;
-use crate::app_state::AppState;
+use crate::app_state::{AppEvent, AppState};
 use crate::emoji;
-use crate::emoticons;
+use crate::emoticons::{self, Emoticon, StripLoader};
 use crate::gifs::{self, GifError};
 use crate::i18n::{tr, tr_with};
 use crate::remote_image::{RemoteImage, image_source};
+use crate::rows::custom_emoji_image;
 use crate::stickers::{self, Sticker};
 use crate::theme;
 
 const TAB_KEY: &str = "fun_picker_tab";
-const WIDTH: f32 = 360.;
-const HEIGHT: f32 = 380.;
+/// Teams' picker is 316 px wide.
+const WIDTH: f32 = 316.;
+const HEIGHT: f32 = 440.;
 const PADDING: f32 = 8.;
 const CONTENT_WIDTH: f32 = WIDTH - 2. * PADDING;
-const EMOJI_COLUMNS: usize = 10;
-const EMOJI_CELL: f32 =
-    (CONTENT_WIDTH - EMOJI_GAP * (EMOJI_COLUMNS - 1) as f32) / EMOJI_COLUMNS as f32;
-const EMOJI_GAP: f32 = 2.;
+/// Teams lays its emoji out six to a row, each a 46 px button with a 30 px picture.
+const EMOJI_COLUMNS: usize = 6;
+const EMOJI_CELL: f32 = 46.;
+const EMOTICON_SIZE: f32 = 30.;
+const EMOJI_HEADER: f32 = 32.;
 const EMOJI_SEARCH_LIMIT: usize = 240;
-const SECTION_TAB_SIZE: f32 = 28.;
+/// Teams' section toolbar under the emoji.
+const SECTION_BAR: f32 = 52.;
+const SECTION_TAB_SIZE: f32 = 26.;
+const SECTION_ICON_SIZE: f32 = 18.;
+/// Teams plays an emoticon three times when the pointer or the focus lands on it.
+const HOVER_LOOPS: u32 = 3;
 const RECENT_LABEL: &str = "fun_picker.recent";
-/// 🕘, the tab of the recent emoji.
-const RECENT_TAB: &str = "\u{1F558}";
+const CUSTOM_LABEL: &str = "fun_picker.custom";
 const GIF_COLUMNS: usize = 3;
 const GIF_GAP: f32 = 6.;
 const GIF_DEBOUNCE: Duration = Duration::from_millis(300);
@@ -101,15 +110,54 @@ enum GifState {
     Disabled,
 }
 
+/// What a cell of the emoji tab shows and inserts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PickerItem {
+    /// A Teams emoticon: its picture, inserted as that emoticon.
+    Emoticon(&'static Emoticon),
+    /// An emoji Teams has no picture for, from the font.
+    Glyph(String),
+    /// An emoji of the organisation, by its catalog key.
+    Custom(String),
+}
+
+impl PickerItem {
+    /// Recent entries and search results are glyphs or custom keys.
+    fn of(entry: &str) -> PickerItem {
+        if chatsvc::custom_emoji(entry).is_some() {
+            return PickerItem::Custom(entry.to_owned());
+        }
+        match emoticons::resolve(None, entry) {
+            Some(resolved) => PickerItem::Emoticon(resolved.emoticon),
+            None => PickerItem::Glyph(entry.to_owned()),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum EmojiRow {
     Header(&'static str),
-    Cells(Vec<String>),
+    Cells(Vec<PickerItem>),
 }
 
 pub enum FunPickerEvent {
-    Emoji(String),
+    /// An emoji glyph, with the emoticon id when the glyph alone would send another one.
+    Emoji {
+        glyph: String,
+        id: Option<String>,
+    },
+    /// An emoji of the organisation.
+    Custom(String),
     Image(RemoteImage),
+}
+
+/// The emoticon playing under the pointer: Teams plays it three times.
+#[derive(Debug, Clone, Copy)]
+struct HoverPlay {
+    cell: usize,
+    started: Instant,
+    /// A fresh image per play, so it starts at its first frame.
+    generation: u64,
 }
 
 pub struct FunPicker {
@@ -120,72 +168,128 @@ pub struct FunPicker {
     recent: emoji::Recent,
     popover: Option<WeakEntity<PopoverState>>,
     skin_tone: u8,
-    tone_menu: Option<(String, Point<Pixels>)>,
+    tone_menu: Option<(String, Option<&'static str>, Point<Pixels>)>,
     emoji_rows: Vec<EmojiRow>,
     emoji_scroll: UniformListScrollHandle,
+    playing: Option<HoverPlay>,
+    plays: u64,
     gifs: GifState,
     gif_generation: u64,
     gif_task: Option<Task<()>>,
     chip: StickerChip,
     sticker_rows: Vec<Vec<&'static Sticker>>,
     sticker_scroll: UniformListScrollHandle,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 impl EventEmitter<FunPickerEvent> for FunPicker {}
 
-fn emoji_rows(query: &str, recent: &[String]) -> Vec<EmojiRow> {
-    let chunked = |glyphs: Vec<String>| -> Vec<EmojiRow> {
-        glyphs
-            .chunks(EMOJI_COLUMNS)
-            .map(|chunk| EmojiRow::Cells(chunk.to_vec()))
-            .collect()
-    };
+fn chunked(items: Vec<PickerItem>) -> Vec<EmojiRow> {
+    items
+        .chunks(EMOJI_COLUMNS)
+        .map(|chunk| EmojiRow::Cells(chunk.to_vec()))
+        .collect()
+}
+
+/// Like Teams: the recent emoji, the Teams sections with every emoticon by its own picture,
+/// then the organisation's emoji. A search lists matches without sections.
+fn emoji_rows(query: &str, recent: &[String], custom: &[String]) -> Vec<EmojiRow> {
     if !query.is_empty() {
-        let found = emoji::search(query, recent, EMOJI_SEARCH_LIMIT)
-            .into_iter()
-            .map(|found| found.glyph.to_owned())
-            .collect();
+        let mut found: Vec<PickerItem> = Vec::new();
+        let mut push = |item: PickerItem| {
+            if !found.contains(&item) {
+                found.push(item);
+            }
+        };
+        for found in emoji::search(query, recent, EMOJI_SEARCH_LIMIT) {
+            push(PickerItem::of(found.glyph));
+        }
+        for emoticon in emoticons::named(query) {
+            push(PickerItem::Emoticon(emoticon));
+        }
+        let query = query.to_lowercase();
+        for key in custom {
+            if chatsvc::custom_emoji(key)
+                .is_some_and(|emoji| emoji.name.to_lowercase().contains(&query))
+            {
+                push(PickerItem::Custom(key.clone()));
+            }
+        }
         return chunked(found);
     }
     let mut rows = Vec::new();
     if !recent.is_empty() {
         rows.push(EmojiRow::Header(RECENT_LABEL));
-        rows.extend(chunked(recent.to_vec()));
+        rows.extend(chunked(
+            recent.iter().map(|entry| PickerItem::of(entry)).collect(),
+        ));
     }
     for category in emoticons::categories() {
         rows.push(EmojiRow::Header(category.label));
         rows.extend(chunked(
             category
-                .glyphs
+                .emoticons
                 .iter()
-                .map(|glyph| (*glyph).to_owned())
+                .map(|emoticon| PickerItem::Emoticon(emoticon))
                 .collect(),
+        ));
+    }
+    if !custom.is_empty() {
+        rows.push(EmojiRow::Header(CUSTOM_LABEL));
+        rows.extend(chunked(
+            custom.iter().cloned().map(PickerItem::Custom).collect(),
         ));
     }
     rows
 }
 
-/// Each section of the emoji list: its name, the glyph its tab shows and its first row.
+/// The icon of a section in the toolbar, after Teams' icons.
+fn section_symbol(label: &str) -> &'static str {
+    match label {
+        RECENT_LABEL => "schedule",
+        "fun_picker.category.smileys" => "mood",
+        "fun_picker.category.hands" => "back_hand",
+        "fun_picker.category.people" => "group",
+        "fun_picker.category.animals" => "pets",
+        "fun_picker.category.food" => "restaurant",
+        "fun_picker.category.travel" => "emoji_transportation",
+        "fun_picker.category.objects" => "lightbulb",
+        "fun_picker.category.activities" => "sports_soccer",
+        "fun_picker.category.symbols" => "tag",
+        _ => "add_reaction",
+    }
+}
+
+/// The toolbar name of a section: Teams calls the organisation's section "Your org's emoji".
+fn section_name(label: &str) -> String {
+    if label == CUSTOM_LABEL {
+        tr("fun_picker.custom_tab")
+    } else {
+        tr(label)
+    }
+}
+
+/// Each section of the emoji list: its name, its toolbar icon and its first row.
 /// A search lists no sections.
-fn emoji_sections(rows: &[EmojiRow]) -> Vec<(&'static str, String, usize)> {
+fn emoji_sections(rows: &[EmojiRow]) -> Vec<(&'static str, &'static str, usize)> {
     rows.iter()
         .enumerate()
-        .filter_map(|(row, item)| {
-            let EmojiRow::Header(label) = item else {
-                return None;
-            };
-            let icon = if *label == RECENT_LABEL {
-                RECENT_TAB.to_owned()
-            } else {
-                match rows.get(row + 1)? {
-                    EmojiRow::Cells(glyphs) => glyphs.first()?.clone(),
-                    EmojiRow::Header(_) => return None,
-                }
-            };
-            Some((*label, icon, row))
+        .filter_map(|(row, item)| match item {
+            EmojiRow::Header(label) => Some((*label, section_symbol(label), row)),
+            EmojiRow::Cells(_) => None,
         })
         .collect()
+}
+
+/// The section the list shows at its top: the last one starting at or above it.
+fn active_section(
+    sections: &[(&'static str, &'static str, usize)],
+    top_row: usize,
+) -> Option<usize> {
+    sections
+        .iter()
+        .rposition(|(_, _, row)| *row <= top_row)
+        .or((!sections.is_empty()).then_some(0))
 }
 
 fn sticker_rows(query: &str, chip: StickerChip) -> Vec<Vec<&'static Sticker>> {
@@ -232,6 +336,18 @@ fn sticker_tile_size() -> f32 {
     (CONTENT_WIDTH - STICKER_GAP * (STICKER_COLUMNS - 1) as f32) / STICKER_COLUMNS as f32
 }
 
+/// Teams loads the 60 px files on high-density screens and the 30 px ones elsewhere.
+fn picture_size(window: &Window) -> u32 {
+    if window.scale_factor() > 1. { 60 } else { 30 }
+}
+
+fn font_glyph(glyph: &str) -> Div {
+    div()
+        .text_size(px(24.))
+        .font_family(theme::EMOJI_FONT_FAMILY)
+        .child(emoticons::emoji_presentation(glyph))
+}
+
 impl FunPicker {
     pub fn new(app: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(Tab::Emoji.placeholder()));
@@ -245,20 +361,35 @@ impl FunPicker {
                     this.refresh(false, cx);
                 }
             }),
+            cx.subscribe(&app, |this, _, event: &AppEvent, cx| {
+                if this.tab != Tab::Emoji {
+                    return;
+                }
+                match event {
+                    AppEvent::CustomEmoji => this.refresh_emoji(cx),
+                    AppEvent::Images(_) if !this.app.read(cx).custom_emoji.is_empty() => {
+                        cx.notify()
+                    }
+                    _ => {}
+                }
+            }),
         ];
         let recent = emoji::Recent::load(&app.read(cx).store);
         let skin_tone = teams_core::skin_tone(&app.read(cx).store);
+        let custom = app.read(cx).custom_emoji.clone();
         FunPicker {
             app,
             input,
             tab: Tab::Emoji,
             query: String::new(),
-            emoji_rows: emoji_rows("", &recent.glyphs()),
+            emoji_rows: emoji_rows("", &recent.reaction_glyphs(&custom), &custom),
             recent,
             popover: None,
             skin_tone,
             tone_menu: None,
             emoji_scroll: UniformListScrollHandle::new(),
+            playing: None,
+            plays: 0,
             gifs: GifState::Loading,
             gif_generation: 0,
             gif_task: None,
@@ -306,11 +437,19 @@ impl FunPicker {
         self.refresh(false, cx);
     }
 
+    /// Rebuilds the emoji list in place, keeping where it is scrolled.
+    fn refresh_emoji(&mut self, cx: &mut Context<Self>) {
+        let custom = self.app.read(cx).custom_emoji.clone();
+        self.emoji_rows = emoji_rows(&self.query, &self.recent.reaction_glyphs(&custom), &custom);
+        self.playing = None;
+        cx.notify();
+    }
+
     fn refresh(&mut self, debounce: bool, cx: &mut Context<Self>) {
         self.tone_menu = None;
         match self.tab {
             Tab::Emoji => {
-                self.emoji_rows = emoji_rows(&self.query, &self.recent.glyphs());
+                self.refresh_emoji(cx);
                 self.emoji_scroll.scroll_to_item(0, ScrollStrategy::Top);
             }
             Tab::Gif => self.search_gifs(debounce, cx),
@@ -339,11 +478,11 @@ impl FunPicker {
             }
             InputEvent::PressEnter { .. } if self.tab == Tab::Emoji => {
                 let first = self.emoji_rows.iter().find_map(|row| match row {
-                    EmojiRow::Cells(glyphs) => glyphs.first().cloned(),
+                    EmojiRow::Cells(items) => items.first().cloned(),
                     EmojiRow::Header(_) => None,
                 });
-                if let Some(glyph) = first.filter(|_| !self.query.is_empty()) {
-                    self.pick_emoji(&glyph, cx);
+                if let Some(item) = first.filter(|_| !self.query.is_empty()) {
+                    self.pick_item(&item, cx);
                 }
             }
             _ => {}
@@ -381,21 +520,59 @@ impl FunPicker {
         }));
     }
 
-    fn pick_emoji(&mut self, glyph: &str, cx: &mut Context<Self>) {
-        self.recent.push(&emoticons::without_tone(glyph));
-        self.refresh(false, cx);
-        cx.emit(FunPickerEvent::Emoji(glyph.to_owned()));
+    /// The glyph and send id a click on `item` inserts, in the picker's skin tone.
+    fn picked(&self, item: &PickerItem) -> FunPickerEvent {
+        match item {
+            PickerItem::Emoticon(emoticon) => FunPickerEvent::Emoji {
+                glyph: emoticon.glyph_with_tone(self.skin_tone),
+                id: emoticon.send_id().map(str::to_owned),
+            },
+            PickerItem::Glyph(glyph) => FunPickerEvent::Emoji {
+                glyph: emoticons::with_tone(glyph, self.skin_tone),
+                id: None,
+            },
+            PickerItem::Custom(key) => FunPickerEvent::Custom(key.clone()),
+        }
     }
 
-    fn pick_tone(&mut self, glyph: &str, tone: u8, cx: &mut Context<Self>) {
+    fn pick_item(&mut self, item: &PickerItem, cx: &mut Context<Self>) {
+        let picked = self.picked(item);
+        self.pick(picked, cx);
+    }
+
+    fn pick(&mut self, picked: FunPickerEvent, cx: &mut Context<Self>) {
+        match &picked {
+            FunPickerEvent::Emoji { glyph, .. } => {
+                self.recent.push(&emoticons::without_tone(glyph))
+            }
+            FunPickerEvent::Custom(key) => self.recent.push(key),
+            FunPickerEvent::Image(_) => {}
+        }
+        self.refresh(false, cx);
+        cx.emit(picked);
+    }
+
+    fn pick_tone(
+        &mut self,
+        glyph: &str,
+        id: Option<&'static str>,
+        tone: u8,
+        cx: &mut Context<Self>,
+    ) {
         self.skin_tone = tone;
         self.app
             .update(cx, |state, cx| state.set_skin_tone(tone, cx));
-        self.pick_emoji(&emoticons::with_tone(glyph, tone), cx);
+        self.pick(
+            FunPickerEvent::Emoji {
+                glyph: emoticons::with_tone(glyph, tone),
+                id: id.map(str::to_owned),
+            },
+            cx,
+        );
     }
 
     fn render_tone_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (glyph, position) = self.tone_menu.clone()?;
+        let (glyph, id, position) = self.tone_menu.clone()?;
         let (pick_view, dismiss_view) = (cx.entity().downgrade(), cx.entity().downgrade());
         Some(tone_choices(
             "fun-picker-tones",
@@ -404,7 +581,7 @@ impl FunPicker {
             self.skin_tone,
             Rc::new(move |tone, _, cx| {
                 pick_view
-                    .update(cx, |this, cx| this.pick_tone(&glyph, tone, cx))
+                    .update(cx, |this, cx| this.pick_tone(&glyph, id, tone, cx))
                     .ok();
             }),
             Rc::new(move |_, cx| {
@@ -484,56 +661,179 @@ impl FunPicker {
             .child(text)
     }
 
-    fn emoji_row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
-        let row = match &self.emoji_rows[index] {
+    /// Teams plays the emoticon under the pointer; leaving it stops the play.
+    fn hover_cell(
+        &mut self,
+        cell: usize,
+        hovered: bool,
+        strip: Option<emoticons::StripSource>,
+        cx: &mut Context<Self>,
+    ) {
+        let playing = self.playing.is_some_and(|play| play.cell == cell);
+        if hovered && !playing {
+            self.plays += 1;
+            self.playing = Some(HoverPlay {
+                cell,
+                started: Instant::now(),
+                generation: self.plays,
+            });
+            cx.notify();
+        } else if !hovered && playing {
+            self.playing = None;
+            // The strip holds every frame; only the still picture stays cached.
+            if let Some(strip) = strip {
+                cx.remove_asset::<StripLoader>(&strip);
+            }
+            cx.notify();
+        }
+    }
+
+    /// Teams' still picture, or its animation while it plays under the pointer.
+    fn emoticon_picture(
+        &self,
+        emoticon: &'static Emoticon,
+        cell: usize,
+        strip: &emoticons::StripSource,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let tone = self.skin_tone;
+        if let Some(play) = self.playing.filter(|play| play.cell == cell)
+            && play.started.elapsed() < emoticon.loop_duration() * HOVER_LOOPS
+            && let Some(Ok(images)) = window.use_asset::<StripLoader>(strip, cx)
+        {
+            return img(ImageSource::Render(images.animated.clone()))
+                .id(("fun-picker-play", play.generation as usize))
+                .size(px(EMOTICON_SIZE))
+                .flex_none()
+                .into_any_element();
+        }
+        let glyph = emoticon.glyph_with_tone(tone);
+        img(bounded(image_source(
+            &emoticon.still_url(picture_size(window), tone),
+        )))
+        .size(px(EMOTICON_SIZE))
+        .flex_none()
+        .with_fallback(move || font_glyph(&glyph).into_any_element())
+        .into_any_element()
+    }
+
+    fn emoji_cell(
+        &self,
+        item: &PickerItem,
+        cell: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let strip = match item {
+            PickerItem::Emoticon(emoticon) => {
+                Some(emoticon.strip_source(picture_size(window), self.skin_tone))
+            }
+            _ => None,
+        };
+        let hover_strip = strip.clone();
+        let picked = item.clone();
+        let base = div()
+            .id(("fun-picker-emoji", cell))
+            .relative()
+            .size(px(EMOJI_CELL))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(4.))
+            .cursor_pointer()
+            .hover(|cell| cell.bg(theme::popup_hover()))
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                this.hover_cell(cell, *hovered, hover_strip.clone(), cx)
+            }))
+            .on_click(cx.listener(move |this, _, _, cx| this.pick_item(&picked, cx)));
+        let (base, toneable) = match item {
+            PickerItem::Emoticon(emoticon) => {
+                let picture = self.emoticon_picture(
+                    emoticon,
+                    cell,
+                    strip.as_ref().expect("an emoticon has a strip"),
+                    window,
+                    cx,
+                );
+                let name = emoticon.description();
+                let base = base
+                    .child(picture)
+                    .tooltip(move |window, cx| Tooltip::new(name).build(window, cx));
+                let toned = emoticon
+                    .is_diverse()
+                    .then(|| (emoticon.glyph.to_owned(), emoticon.send_id()));
+                (base, toned)
+            }
+            PickerItem::Glyph(glyph) => {
+                let shown = emoticons::with_tone(glyph, self.skin_tone);
+                let toned = emoticons::is_toneable(glyph).then(|| (glyph.clone(), None));
+                (base.child(font_glyph(&shown)), toned)
+            }
+            PickerItem::Custom(key) => {
+                let directory = &self.app.read(cx).directory;
+                let picture = custom_image(key, directory, EMOTICON_SIZE);
+                let name = crate::rows::reaction_text(key);
+                let base = base
+                    .overflow_hidden()
+                    .child(picture)
+                    .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx));
+                (base, None)
+            }
+        };
+        match toneable {
+            Some((glyph, id)) => base
+                .child(tone_badge())
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.tone_menu = Some((glyph.clone(), id, event.position));
+                        cx.notify();
+                    }),
+                )
+                .into_any_element(),
+            None => base.into_any_element(),
+        }
+    }
+
+    fn emoji_row(&self, index: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let items = match &self.emoji_rows[index] {
             EmojiRow::Header(key) => {
                 return div()
-                    .h(px(EMOJI_CELL + EMOJI_GAP))
+                    .h(px(EMOJI_HEADER))
                     .flex()
                     .items_end()
-                    .pb(px(4.))
-                    .text_size(px(11.))
-                    .text_color(theme::text_muted())
+                    .pb(px(6.))
+                    .px(px(4.))
+                    .text_size(px(12.))
+                    .text_color(theme::text())
                     .child(tr(key))
                     .into_any_element();
             }
-            EmojiRow::Cells(glyphs) => glyphs,
+            EmojiRow::Cells(items) => items,
         };
-        let cells = row.iter().enumerate().map(|(column, glyph)| {
-            let cell_id = index * EMOJI_COLUMNS + column;
-            let toneable = emoticons::is_toneable(glyph);
-            let shown = emoticons::with_tone(glyph, self.skin_tone);
-            let picked = shown.clone();
-            div()
-                .id(("fun-picker-emoji", cell_id))
-                .relative()
-                .size(px(EMOJI_CELL))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(6.))
-                .text_size(px(20.))
-                .font_family(theme::EMOJI_FONT_FAMILY)
-                .cursor_pointer()
-                .hover(|cell| cell.bg(theme::popup_hover()))
-                .child(emoticons::emoji_presentation(&shown))
-                .when(toneable, |cell| {
-                    let base = glyph.clone();
-                    cell.child(tone_badge()).on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                            cx.stop_propagation();
-                            this.tone_menu = Some((base.clone(), event.position));
-                            cx.notify();
-                        }),
-                    )
-                })
-                .on_click(cx.listener(move |this, _, _, cx| this.pick_emoji(&picked, cx)))
-        });
+        let mut images = Vec::new();
+        let cells = items
+            .iter()
+            .enumerate()
+            .map(|(column, item)| {
+                if let PickerItem::Custom(key) = item
+                    && let Some(image) = custom_emoji_image(key)
+                    && self.app.read(cx).directory.image(&image.url).is_none()
+                {
+                    images.push(image);
+                }
+                self.emoji_cell(item, index * EMOJI_COLUMNS + column, window, cx)
+            })
+            .collect::<Vec<_>>();
+        if !images.is_empty() {
+            let app = self.app.clone();
+            cx.defer(move |cx| app.update(cx, |state, cx| state.request_images(images, cx)));
+        }
         h_flex()
-            .h(px(EMOJI_CELL + EMOJI_GAP))
-            .gap(px(EMOJI_GAP))
+            .h(px(EMOJI_CELL))
             .children(cells)
             .into_any_element()
     }
@@ -549,9 +849,9 @@ impl FunPicker {
         let list = uniform_list(
             "fun-picker-emoji-list",
             self.emoji_rows.len(),
-            cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+            cx.processor(|this, range: std::ops::Range<usize>, window, cx| {
                 range
-                    .map(|index| this.emoji_row(index, cx))
+                    .map(|index| this.emoji_row(index, window, cx))
                     .collect::<Vec<_>>()
             }),
         )
@@ -560,24 +860,31 @@ impl FunPicker {
         let sections = emoji_sections(&self.emoji_rows);
         v_flex()
             .size_full()
-            .gap(px(6.))
-            .child(div().flex_1().min_h_0().child(list))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .px(px((CONTENT_WIDTH - EMOJI_CELL * EMOJI_COLUMNS as f32) / 2.))
+                    .child(list),
+            )
             .when(!sections.is_empty(), |body| {
                 body.child(self.section_tabs(sections, cx))
             })
             .into_any_element()
     }
 
-    /// Like Teams: a tab per section below the list, the recent emoji behind a clock.
+    /// Like Teams: an icon per section under the list, the one shown at the top marked.
     fn section_tabs(
         &self,
-        sections: Vec<(&'static str, String, usize)>,
+        sections: Vec<(&'static str, &'static str, usize)>,
         cx: &mut Context<Self>,
     ) -> Div {
+        let active = active_section(&sections, self.emoji_scroll.logical_scroll_top_index());
         let tabs = sections
             .into_iter()
             .enumerate()
-            .map(|(position, (label, glyph, row))| {
+            .map(|(position, (label, icon, row))| {
+                let selected = active == Some(position);
                 div()
                     .id(("fun-picker-section", position))
                     .size(px(SECTION_TAB_SIZE))
@@ -585,13 +892,20 @@ impl FunPicker {
                     .flex_none()
                     .items_center()
                     .justify_center()
-                    .rounded(px(6.))
-                    .text_size(px(16.))
-                    .font_family(theme::EMOJI_FONT_FAMILY)
+                    .rounded(px(4.))
                     .cursor_pointer()
+                    .when(selected, |tab| tab.bg(theme::popup_hover()))
                     .hover(|tab| tab.bg(theme::popup_hover()))
-                    .child(emoticons::emoji_presentation(&glyph))
-                    .tooltip(move |window, cx| Tooltip::new(tr(label)).build(window, cx))
+                    .child(symbol(
+                        icon,
+                        SECTION_ICON_SIZE,
+                        if selected {
+                            theme::text_strong()
+                        } else {
+                            theme::text_muted()
+                        },
+                    ))
+                    .tooltip(move |window, cx| Tooltip::new(section_name(label)).build(window, cx))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.emoji_scroll
                             .scroll_to_item_strict(row, ScrollStrategy::Top);
@@ -601,7 +915,9 @@ impl FunPicker {
             .collect::<Vec<_>>();
         h_flex()
             .flex_none()
-            .h(px(SECTION_TAB_SIZE))
+            .h(px(SECTION_BAR))
+            .border_t_1()
+            .border_color(theme::border())
             .justify_between()
             .children(tabs)
     }
@@ -843,6 +1159,7 @@ impl Render for FunPicker {
             .h(px(HEIGHT))
             .gap(px(8.))
             .p(px(PADDING))
+            .when(self.tab == Tab::Emoji, |picker| picker.pb_0())
             .child(h_flex().flex_none().gap(px(2.)).children(tabs))
             .child(self.search_field())
             .child(div().flex_1().min_h_0().child(body))
@@ -864,8 +1181,8 @@ impl Render for FunPicker {
 #[cfg(test)]
 mod tests {
     use super::{
-        EmojiRow, RECENT_TAB, STICKER_COLUMNS, StickerChip, Tab, emoji_rows, emoji_sections,
-        masonry, sticker_rows,
+        CUSTOM_LABEL, EMOJI_COLUMNS, EmojiRow, PickerItem, RECENT_LABEL, STICKER_COLUMNS,
+        StickerChip, Tab, active_section, emoji_rows, emoji_sections, masonry, sticker_rows,
     };
     use crate::emoticons;
 
@@ -883,31 +1200,89 @@ mod tests {
         assert_eq!(layout, vec![vec![0, 3], vec![1, 2]]);
     }
 
+    fn ids(row: &EmojiRow) -> Vec<String> {
+        match row {
+            EmojiRow::Cells(items) => items
+                .iter()
+                .map(|item| match item {
+                    PickerItem::Emoticon(emoticon) => emoticon.id.to_owned(),
+                    PickerItem::Glyph(glyph) => glyph.clone(),
+                    PickerItem::Custom(key) => key.clone(),
+                })
+                .collect(),
+            EmojiRow::Header(label) => vec![(*label).to_owned()],
+        }
+    }
+
     #[test]
-    fn emoji_rows_lead_with_recent_then_the_teams_sections_and_filter_by_query() {
-        let recent = vec!["\u{1F44D}".to_owned()];
-        let rows = emoji_rows("", &recent);
-        assert!(matches!(rows[0], EmojiRow::Header("fun_picker.recent")));
-        assert!(matches!(&rows[1], EmojiRow::Cells(cells) if cells == &recent));
+    fn emoji_rows_lead_with_recent_then_every_teams_emoticon_then_the_org_emoji() {
+        let custom = vec!["party;0-demo-party".to_owned()];
+        let recent = vec!["\u{1F44D}".to_owned(), "party;0-demo-party".to_owned()];
+        let rows = emoji_rows("", &recent, &custom);
+        assert!(matches!(rows[0], EmojiRow::Header(RECENT_LABEL)));
+        assert_eq!(ids(&rows[1]), ["yes", "party;0-demo-party"]);
         let sections = emoji_sections(&rows);
         let labels: Vec<_> = sections.iter().map(|(label, ..)| *label).collect();
-        let mut expected = vec!["fun_picker.recent"];
+        let mut expected = vec![RECENT_LABEL];
         expected.extend(
             emoticons::categories()
                 .iter()
                 .map(|category| category.label),
         );
+        expected.push(CUSTOM_LABEL);
         assert_eq!(labels, expected);
-        assert_eq!((sections[0].1.as_str(), sections[0].2), (RECENT_TAB, 0));
-        let first = &emoticons::categories()[0];
-        assert_eq!(
-            (sections[1].1.as_str(), sections[1].2),
-            (first.glyphs[0], 2)
+        assert_eq!((sections[0].1, sections[0].2), ("schedule", 0));
+        assert_eq!(sections.last().unwrap().1, "add_reaction");
+        let cells: usize = rows
+            .iter()
+            .map(|row| match row {
+                EmojiRow::Cells(items) => {
+                    assert!(items.len() <= EMOJI_COLUMNS);
+                    items.len()
+                }
+                EmojiRow::Header(_) => 0,
+            })
+            .sum();
+        let catalog: usize = emoticons::categories()
+            .iter()
+            .map(|category| category.emoticons.len())
+            .sum();
+        assert_eq!(cells, recent.len() + catalog + custom.len());
+        assert!(
+            rows.iter()
+                .any(|row| ids(row).contains(&"stingray".to_owned())),
+            "Teams-only emoticons show with their own picture"
         );
-        let found = emoji_rows("thumbs", &recent);
+        assert!(
+            emoji_sections(&emoji_rows("", &[], &[]))
+                .iter()
+                .all(|(label, ..)| *label != CUSTOM_LABEL && *label != RECENT_LABEL)
+        );
+    }
+
+    #[test]
+    fn a_search_finds_emoji_teams_emoticons_and_org_emoji_without_sections() {
+        let custom = vec!["thumbsparty;0-demo".to_owned()];
+        let found = emoji_rows("thumbs", &[], &custom);
         assert!(!found.is_empty());
         assert!(found.iter().all(|row| matches!(row, EmojiRow::Cells(_))));
         assert!(emoji_sections(&found).is_empty(), "no tabs while searching");
+        let all: Vec<String> = found.iter().flat_map(ids).collect();
+        assert!(all.contains(&"thumbsparty;0-demo".to_owned()));
+        let stingray: Vec<String> = emoji_rows("stingray", &[], &[])
+            .iter()
+            .flat_map(ids)
+            .collect();
+        assert_eq!(stingray, ["stingray"]);
+    }
+
+    #[test]
+    fn the_toolbar_marks_the_section_at_the_top_of_the_list() {
+        let sections = vec![("a", "schedule", 0), ("b", "mood", 3), ("c", "tag", 9)];
+        assert_eq!(active_section(&sections, 0), Some(0));
+        assert_eq!(active_section(&sections, 4), Some(1));
+        assert_eq!(active_section(&sections, 40), Some(2));
+        assert_eq!(active_section(&[], 4), None);
     }
 
     #[test]

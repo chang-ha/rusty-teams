@@ -8,6 +8,35 @@ const INLINE_SIZE: u32 = 20;
 const JUMBO_SIZE: u32 = 50;
 const SIZE_PLACEHOLDER: &str = "{size}";
 pub(crate) const CUSTOM_ITEMTYPE: &str = "http://schema.skype.com/CustomEmoji";
+/// The draft's marker for an emoticon picked by id. It lives only between the draft and
+/// [`emoticon_tags`], which replaces it with the emoticon's composer span.
+const HINT_OPEN: &str = "<span data-emoticon=\"";
+const HINT_CLOSE: &str = "</span>";
+
+/// The marker for the emoticon `id` over `text`.
+pub(crate) fn emoticon_hint(id: &str, text: &str) -> String {
+    format!(
+        "{HINT_OPEN}{}\">{}{HINT_CLOSE}",
+        escape_html(id),
+        escape_html(text)
+    )
+}
+
+/// The id, the escaped text and what follows, when `html` starts with a marker.
+fn hint(html: &str) -> Option<(&str, &str, &str)> {
+    let rest = html.strip_prefix(HINT_OPEN)?;
+    let (id, rest) = rest.split_once("\">")?;
+    let (text, after) = rest.split_once(HINT_CLOSE)?;
+    Some((id, text, after))
+}
+
+fn unescape_html(text: &str) -> String {
+    text.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#x27;", "'")
+        .replace("&amp;", "&")
+}
 
 pub(crate) fn custom_span(key: &str) -> String {
     let Some(emoji) = chatsvc::custom_emoji(key) else {
@@ -29,7 +58,11 @@ pub struct EmoticonTag {
 
 /// The Teams composer markup. Graph keeps it; a Graph `<emoji>` tag would be re-resolved from
 /// the unicode alone, which loses skin tones and picks the wrong emoticon for some characters.
-pub fn emoticon_tags(html: &str, lookup: impl Fn(&str) -> Option<EmoticonTag>) -> String {
+/// `lookup` gets each emoji glyph, and the id the user picked it by where there is one.
+pub fn emoticon_tags(
+    html: &str,
+    lookup: impl Fn(&str, Option<&str>) -> Option<EmoticonTag>,
+) -> String {
     let inline = tagged(html, &lookup, INLINE_SIZE);
     if (inline != html || html.contains(CUSTOM_ITEMTYPE)) && jumbo_emoji(&inline).is_some() {
         tagged(html, &lookup, JUMBO_SIZE)
@@ -38,7 +71,11 @@ pub fn emoticon_tags(html: &str, lookup: impl Fn(&str) -> Option<EmoticonTag>) -
     }
 }
 
-fn tagged(html: &str, lookup: &impl Fn(&str) -> Option<EmoticonTag>, size: u32) -> String {
+fn tagged(
+    html: &str,
+    lookup: &impl Fn(&str, Option<&str>) -> Option<EmoticonTag>,
+    size: u32,
+) -> String {
     let mut output = String::with_capacity(html.len());
     let mut verbatim_depth = 0usize;
     let mut rest = html;
@@ -49,6 +86,18 @@ fn tagged(html: &str, lookup: &impl Fn(&str) -> Option<EmoticonTag>, size: u32) 
             output.push_str(text);
         } else {
             push_tagged(&mut output, text, lookup, size);
+        }
+        if let Some((id, text, after)) = hint(after_text) {
+            let picked = (verbatim_depth == 0)
+                .then(|| lookup(&unescape_html(text), Some(&unescape_html(id))))
+                .flatten();
+            match picked {
+                Some(tag) => output.push_str(&span(&tag, text, size)),
+                None if verbatim_depth > 0 => output.push_str(text),
+                None => push_tagged(&mut output, text, lookup, size),
+            }
+            rest = after;
+            continue;
         }
         let tag_end = after_text.find('>').map_or(after_text.len(), |end| end + 1);
         let (tag, after_tag) = after_text.split_at(tag_end);
@@ -85,12 +134,12 @@ fn tag_name(tag: &str) -> Option<(String, bool)> {
 fn push_tagged(
     output: &mut String,
     text: &str,
-    lookup: &impl Fn(&str) -> Option<EmoticonTag>,
+    lookup: &impl Fn(&str, Option<&str>) -> Option<EmoticonTag>,
     size: u32,
 ) {
     for grapheme in text.graphemes(true) {
         match is_emoji_grapheme(grapheme)
-            .then(|| lookup(grapheme))
+            .then(|| lookup(grapheme, None))
             .flatten()
         {
             Some(tag) => output.push_str(&span(&tag, grapheme, size)),
@@ -112,7 +161,7 @@ fn span(tag: &EmoticonTag, glyph: &str, size: u32) -> String {
 mod tests {
     use super::*;
 
-    fn heart_only(glyph: &str) -> Option<EmoticonTag> {
+    fn heart_only(glyph: &str, _: Option<&str>) -> Option<EmoticonTag> {
         glyph.starts_with('\u{2764}').then(|| EmoticonTag {
             id: "heart".into(),
             title: "Heart".into(),
@@ -139,6 +188,51 @@ mod tests {
         assert_eq!(
             emoticon_tags("<p>❤️ ❤️</p>", heart_only),
             format!("<p>{} {}</p>", heart_span(50), heart_span(50))
+        );
+    }
+
+    fn picked(glyph: &str, id: Option<&str>) -> Option<EmoticonTag> {
+        let tag = |id: &str, title: &str| EmoticonTag {
+            id: id.into(),
+            title: title.into(),
+            image_url: format!("https://e/{id}/default/{{size}}_f.png"),
+        };
+        match (glyph, id) {
+            ("\u{1F642}", Some("stingray")) => Some(tag("stingray", "Stingray")),
+            ("(oreo)", Some("oreo")) => Some(tag("oreo", "OREO")),
+            ("\u{1F642}", _) => Some(tag("smile", "Smile")),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_picked_emoticon_goes_by_its_id_and_the_same_glyph_typed_by_its_glyph() {
+        let html = emoticon_tags(
+            "<p>a <span data-emoticon=\"stingray\">\u{1F642}</span> b \u{1F642}</p>",
+            picked,
+        );
+        assert!(html.find("itemid=\"stingray\"").unwrap() < html.find("itemid=\"smile\"").unwrap());
+        assert!(!html.contains("data-emoticon"));
+        let oreo = emoticon_tags("<p><span data-emoticon=\"oreo\">(oreo)</span></p>", picked);
+        assert!(oreo.contains("itemid=\"oreo\"") && oreo.contains("alt=\"(oreo)\""));
+        assert!(
+            oreo.contains("width:50px"),
+            "a picked emoticon alone is big"
+        );
+    }
+
+    #[test]
+    fn a_marker_that_no_longer_fits_its_glyph_or_sits_in_code_keeps_the_text() {
+        assert_eq!(
+            emoticon_tags("<p><span data-emoticon=\"oreo\">(ore</span>x</p>", picked),
+            "<p>(orex</p>"
+        );
+        assert_eq!(
+            emoticon_tags(
+                "<code><span data-emoticon=\"oreo\">(oreo)</span></code>",
+                picked
+            ),
+            "<code>(oreo)</code>"
         );
     }
 

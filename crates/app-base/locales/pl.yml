@@ -1901,6 +1901,7 @@ fun_picker:
   recent: Ostatnio używane
   custom: Niestandardowe
   all_emojis: Wszystkie emoji
+  custom_tab: Emoji Twojej organizacji
   category:
     smileys: "Buźki"
     hands: "Gesty"

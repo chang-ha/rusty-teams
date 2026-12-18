@@ -63,6 +63,9 @@ pub enum MarkKind {
     Highlight(u32),
     Code,
     CustomEmoji(String),
+    /// A Teams emoticon picked by id over its glyph, for one the glyph alone would not
+    /// send: the stingray on 🙂, or `(oreo)`.
+    Emoticon(String),
 }
 
 impl MarkKind {
@@ -117,7 +120,7 @@ impl MarkKind {
                 format!("<span style=\"background-color:{};\">", hex_color(*color))
             }
             MarkKind::Code => "<code>".to_owned(),
-            MarkKind::CustomEmoji(_) => String::new(),
+            MarkKind::CustomEmoji(_) | MarkKind::Emoticon(_) => String::new(),
         }
     }
 
@@ -132,7 +135,7 @@ impl MarkKind {
             MarkKind::Subscript => "</sub>",
             MarkKind::Size(_) | MarkKind::Color(_) | MarkKind::Highlight(_) => "</span>",
             MarkKind::Code => "</code>",
-            MarkKind::CustomEmoji(_) => "",
+            MarkKind::CustomEmoji(_) | MarkKind::Emoticon(_) => "",
         }
     }
 }

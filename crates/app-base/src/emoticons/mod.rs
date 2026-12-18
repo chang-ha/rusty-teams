@@ -43,14 +43,43 @@ pub struct ResolvedEmoticon {
 
 impl ResolvedEmoticon {
     pub fn strip_source(&self) -> StripSource {
-        let tone = match self.tone {
-            Some(tone) if self.emoticon.diverse => format!("_s{}", tone + 1),
-            _ => String::new(),
-        };
+        self.emoticon
+            .strip_source(ASSET_SIZE, self.tone.unwrap_or(0) as u8)
+    }
+
+    pub fn loop_duration(&self) -> Duration {
+        self.emoticon.loop_duration()
+    }
+}
+
+impl Emoticon {
+    /// Teams' file suffix for skin tone `tone` (1 to 5); none for 0 or an emoticon without tones.
+    fn tone_suffix(&self, tone: u8) -> String {
+        if self.diverse && (1..=SKIN_TONE_COUNT).contains(&tone) {
+            format!("_s{}", tone + 1)
+        } else {
+            String::new()
+        }
+    }
+
+    /// Teams' still picture at `size` pixels, as its picker loads it.
+    pub fn still_url(&self, size: u32, tone: u8) -> String {
+        format!(
+            "{ASSET_BASE}/{}/default/{size}_f{}.png?v={}",
+            self.id,
+            self.tone_suffix(tone),
+            self.etag
+        )
+    }
+
+    /// Teams' animation strip at `size` pixels.
+    pub fn strip_source(&self, size: u32, tone: u8) -> StripSource {
         StripSource {
             url: format!(
-                "{ASSET_BASE}/{}/default/{ASSET_SIZE}_anim_f{tone}.png?v={}",
-                self.emoticon.id, self.emoticon.etag
+                "{ASSET_BASE}/{}/default/{size}_anim_f{}.png?v={}",
+                self.id,
+                self.tone_suffix(tone),
+                self.etag
             )
             .into(),
             frame_duration: Duration::from_millis(1000 / FRAMES_PER_SECOND),
@@ -58,7 +87,32 @@ impl ResolvedEmoticon {
     }
 
     pub fn loop_duration(&self) -> Duration {
-        Duration::from_millis(u64::from(self.emoticon.frames) * 1000 / FRAMES_PER_SECOND)
+        Duration::from_millis(u64::from(self.frames) * 1000 / FRAMES_PER_SECOND)
+    }
+
+    pub fn is_diverse(&self) -> bool {
+        self.diverse
+    }
+
+    pub fn description(&self) -> &'static str {
+        self.description
+    }
+
+    /// The glyph Teams inserts for this emoticon in skin tone `tone` (0 for none).
+    pub fn glyph_with_tone(&self, tone: u8) -> String {
+        if self.diverse {
+            with_tone(self.glyph, tone)
+        } else {
+            self.glyph.to_owned()
+        }
+    }
+
+    /// The id to send this emoticon by, when its glyph alone would not: another emoticon
+    /// owns the glyph (the stingray on 🙂) or the glyph is no single emoji (`(oreo)`).
+    pub fn send_id(&'static self) -> Option<&'static str> {
+        let own = is_one_emoji(self.glyph)
+            && resolve(None, self.glyph).is_some_and(|resolved| resolved.emoticon.id == self.id);
+        (!own).then_some(self.id)
     }
 }
 
@@ -104,8 +158,9 @@ const CATEGORIES: [(&str, &str); 9] = [
 pub struct Category {
     /// Locale key of the section name.
     pub label: &'static str,
-    /// Each glyph once, as Teams inserts it: emoticons that share a glyph show once.
-    pub glyphs: Vec<&'static str>,
+    /// The emoticons of the section in Teams order, each with its own picture, also where
+    /// several share a glyph.
+    pub emoticons: Vec<&'static Emoticon>,
 }
 
 /// A glyph the picker can draw and insert: one emoji grapheme. Teams-only emoticons without
@@ -114,26 +169,36 @@ fn is_one_emoji(glyph: &str) -> bool {
     glyph.graphemes(true).count() == 1 && shows_as_emoji(glyph)
 }
 
-/// The emoji of the Teams picker by section, in Teams order.
+/// The emoticons of the Teams picker by section, in Teams order.
 pub fn categories() -> &'static [Category] {
     static GROUPED: OnceLock<Vec<Category>> = OnceLock::new();
     GROUPED.get_or_init(|| {
         CATEGORIES
             .iter()
-            .map(|&(key, label)| {
-                let mut glyphs: Vec<&'static str> = Vec::new();
-                let offered = catalog()
+            .map(|&(key, label)| Category {
+                label,
+                emoticons: catalog()
                     .iter()
-                    .filter(|emoticon| emoticon.category == key && is_one_emoji(emoticon.glyph));
-                for emoticon in offered {
-                    if !glyphs.contains(&emoticon.glyph) {
-                        glyphs.push(emoticon.glyph);
-                    }
-                }
-                Category { label, glyphs }
+                    .filter(|emoticon| emoticon.category == key)
+                    .collect(),
             })
             .collect()
     })
+}
+
+/// The emoticons whose id or name holds `query`, for what the emoji search does not know,
+/// such as Teams' own stingray or oreo.
+pub fn named(query: &str) -> Vec<&'static Emoticon> {
+    let query = query.to_lowercase();
+    if query.is_empty() {
+        return Vec::new();
+    }
+    catalog()
+        .iter()
+        .filter(|emoticon| {
+            emoticon.id.contains(&query) || emoticon.description.to_lowercase().contains(&query)
+        })
+        .collect()
 }
 
 fn skin_tone(glyph: &str) -> Option<u32> {
@@ -241,7 +306,29 @@ fn known_glyphs() -> &'static HashSet<&'static str> {
 }
 
 pub fn send_tag(glyph: &str) -> Option<EmoticonTag> {
-    let resolved = resolve(None, glyph)?;
+    resolve(None, glyph).map(tag)
+}
+
+/// The tag of the emoticon picked by `id`, as long as the text is still its glyph (a skin
+/// tone may differ); any other text goes by its glyph alone.
+pub fn send_tag_for(id: Option<&str>, glyph: &str) -> Option<EmoticonTag> {
+    let picked = id.and_then(|id| {
+        let id = id.split_once(TONE_ID_MARKER).map_or(id, |(base, _)| base);
+        let unicode = base_glyph(glyph);
+        catalog()
+            .iter()
+            .find(|emoticon| emoticon.id == id && emoticon.unicode == unicode)
+    });
+    match picked {
+        Some(emoticon) => Some(tag(ResolvedEmoticon {
+            emoticon,
+            tone: skin_tone(glyph),
+        })),
+        None => send_tag(glyph),
+    }
+}
+
+fn tag(resolved: ResolvedEmoticon) -> EmoticonTag {
     let emoticon = resolved.emoticon;
     let (id, title, suffix) = match resolved.tone.filter(|_| emoticon.diverse) {
         Some(tone) => (
@@ -259,14 +346,14 @@ pub fn send_tag(glyph: &str) -> Option<EmoticonTag> {
             String::new(),
         ),
     };
-    Some(EmoticonTag {
+    EmoticonTag {
         id,
         title,
         image_url: format!(
             "{ASSET_BASE}/{}/default/{{size}}_f{suffix}.png",
             emoticon.id
         ),
-    })
+    }
 }
 
 #[cfg(test)]
@@ -283,41 +370,115 @@ mod tests {
                 .iter()
                 .all(|emoticon| CATEGORIES.iter().any(|(key, _)| *key == emoticon.category))
         );
-        for category in categories() {
-            let distinct: HashSet<_> = category.glyphs.iter().collect();
-            assert_eq!(distinct.len(), category.glyphs.len(), "{}", category.label);
-        }
-        let section = |label: &str| {
-            &categories()
+        let offered: usize = categories()
+            .iter()
+            .map(|category| category.emoticons.len())
+            .sum();
+        assert_eq!(
+            offered,
+            catalog().len(),
+            "each emoticon once, with its own picture"
+        );
+        let section = |label: &str| -> Vec<&str> {
+            categories()
                 .iter()
                 .find(|category| category.label == label)
                 .unwrap()
-                .glyphs
+                .emoticons
+                .iter()
+                .map(|emoticon| emoticon.id)
+                .collect()
         };
         let smileys = section("fun_picker.category.smileys");
-        assert_eq!(smileys[0], "\u{1F603}");
+        assert_eq!(smileys[0], "1f603_grinningfacewithbigeyes");
+        assert!(smileys.contains(&"heart"));
         assert!(
-            smileys.contains(&"\u{2764}\u{FE0F}"),
-            "the heart as Teams inserts it"
-        );
-        assert!(
-            smileys.contains(&"\u{1F44B}"),
+            smileys.contains(&"hi"),
             "U+1F44B shows in two sections, as in Teams"
         );
-        assert!(section("fun_picker.category.hands").contains(&"\u{1F44B}"));
-        assert!(!section("fun_picker.category.food").contains(&"(oreo)"));
-        let symbols = section("fun_picker.category.symbols");
+        assert!(section("fun_picker.category.hands").contains(&"1f44b_wavinghand"));
+        assert!(section("fun_picker.category.animals").contains(&"stingray"));
+        assert!(section("fun_picker.category.food").contains(&"oreo"));
         assert!(
-            symbols.contains(&"#\u{FE0F}\u{20E3}"),
-            "a keycap is one emoji"
-        );
-        assert!(!symbols.contains(&"5\u{FE0F}\u{20E3}0\u{FE0F}\u{20E3}"));
-        assert!(
-            categories()
+            catalog()
                 .iter()
-                .all(|category| !category.glyphs.contains(&"\u{1F1F0}\u{1F1F7}")),
+                .all(|emoticon| !emoticon.glyph.contains('\u{1F1F0}')),
             "Teams has no flags"
         );
+    }
+
+    #[test]
+    fn picker_pictures_are_the_teams_files_by_size_and_tone() {
+        let yes = catalog()
+            .iter()
+            .find(|emoticon| emoticon.id == "yes")
+            .unwrap();
+        assert!(
+            yes.still_url(60, 0)
+                .ends_with("/yes/default/60_f.png?v=v70")
+        );
+        assert!(
+            yes.still_url(30, 3)
+                .ends_with("/yes/default/30_f_s4.png?v=v70")
+        );
+        assert!(
+            yes.strip_source(60, 5)
+                .url
+                .ends_with("/yes/default/60_anim_f_s6.png?v=v70")
+        );
+        assert_eq!(yes.glyph_with_tone(2), "\u{1F44D}\u{1F3FC}");
+        let heart = catalog()
+            .iter()
+            .find(|emoticon| emoticon.id == "heart")
+            .unwrap();
+        assert!(
+            heart
+                .still_url(30, 3)
+                .ends_with("/heart/default/30_f.png?v=v34")
+        );
+        assert_eq!(heart.glyph_with_tone(3), heart.glyph, "no tones, no tone");
+    }
+
+    #[test]
+    fn only_emoticons_their_glyph_would_not_send_carry_their_id() {
+        let by_id = |id: &str| catalog().iter().find(|emoticon| emoticon.id == id).unwrap();
+        assert_eq!(by_id("yes").send_id(), None);
+        assert_eq!(by_id("smile").send_id(), None);
+        assert_eq!(
+            by_id("stingray").send_id(),
+            Some("stingray"),
+            "🙂 sends smile"
+        );
+        assert_eq!(by_id("like").send_id(), Some("like"), "👍 sends yes");
+        assert_eq!(by_id("oreo").send_id(), Some("oreo"), "(oreo) is no emoji");
+        assert_eq!(by_id("fistbump").send_id(), Some("fistbump"), "two emoji");
+    }
+
+    #[test]
+    fn a_picked_id_sends_that_emoticon_while_its_glyph_is_still_there() {
+        let stingray = send_tag_for(Some("stingray"), "\u{1F642}").unwrap();
+        assert_eq!(stingray.id, "stingray");
+        assert!(stingray.image_url.contains("/stingray/default/"));
+        assert_eq!(
+            send_tag_for(Some("stingray"), "\u{1F600}").map(|tag| tag.id),
+            send_tag("\u{1F600}").map(|tag| tag.id)
+        );
+        assert_eq!(send_tag_for(None, "\u{1F642}").unwrap().id, "smile");
+        let like = send_tag_for(Some("like-tone2"), "\u{1F44D}\u{1F3FC}").unwrap();
+        assert_eq!(like.id, "like", "like has no tones, so the tone stays off");
+        assert_eq!(send_tag_for(Some("oreo"), "(oreo)").unwrap().id, "oreo");
+        assert!(send_tag_for(Some("unknown"), "x").is_none());
+    }
+
+    #[test]
+    fn names_find_teams_only_emoticons() {
+        let ids: Vec<_> = named("Stingray")
+            .iter()
+            .map(|emoticon| emoticon.id)
+            .collect();
+        assert_eq!(ids, ["stingray"]);
+        assert!(named("oreo").iter().any(|emoticon| emoticon.id == "oreo"));
+        assert!(named("").is_empty());
     }
 
     #[test]

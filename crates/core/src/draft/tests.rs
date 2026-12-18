@@ -39,6 +39,26 @@ fn custom_emoji_survive_edits_and_round_trip_as_inline_objects() {
 }
 
 #[test]
+fn a_picked_emoticon_carries_its_id_to_the_html_and_stays_an_object() {
+    let mut draft = Draft::plain("a ");
+    let end = draft.replace_with_emoticon(2..2, "\u{1F642}", "stingray");
+    let end = draft.replace_with_emoticon(end..end, "\u{1F642}", "stingray");
+    draft.replace(end..end, "b");
+    assert_eq!(
+        draft.to_html(),
+        "a <span data-emoticon=\"stingray\">\u{1F642}</span><span data-emoticon=\"stingray\">\u{1F642}</span>b",
+        "two picks stay two, typing after them is plain text"
+    );
+    draft.clear_formatting(0..draft.text().len());
+    assert_eq!(draft.to_html().matches("data-emoticon").count(), 2);
+    draft.toggle(0..draft.text().len(), MarkKind::Code);
+    assert!(
+        !draft.to_html().contains("data-emoticon"),
+        "code keeps the glyphs"
+    );
+}
+
+#[test]
 fn custom_emoji_edits_recover_the_hosted_ams_object_but_never_guess_an_id() {
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD;

@@ -1901,6 +1901,7 @@ fun_picker:
   recent: Récemment utilisés
   custom: "Personnalisés"
   all_emojis: Tous les emojis
+  custom_tab: Emoji de votre organisation
   category:
     smileys: Émoticônes
     hands: Gestes de la main

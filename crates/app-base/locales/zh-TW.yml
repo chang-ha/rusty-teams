@@ -1901,6 +1901,7 @@ fun_picker:
   recent: 最近使用
   custom: 自訂
   all_emojis: 所有表情符號
+  custom_tab: 貴組織的表情圖示
   category:
     smileys: 表情符號
     hands: 手勢

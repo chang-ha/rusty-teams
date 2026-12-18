@@ -1901,6 +1901,7 @@ fun_picker:
   recent: Son kullanılanlar
   custom: Özel
   all_emojis: Tüm emojiler
+  custom_tab: Kuruluşunuzun emojisi
   category:
     smileys: Yüzler
     hands: El hareketleri

@@ -500,7 +500,7 @@ mod tests {
             let token = MentionInput::user("u1", "Ada")
                 .at_offset(&draft, offset)
                 .unwrap();
-            let rendered = emoticon_tags(draft.text(), |glyph| {
+            let rendered = emoticon_tags(draft.text(), |glyph, _| {
                 (glyph == "👍").then(|| EmoticonTag {
                     id: "like".into(),
                     title: "Like".into(),

@@ -1901,6 +1901,7 @@ fun_picker:
   recent: Нещодавно використані
   custom: "Власні"
   all_emojis: Усі емодзі
+  custom_tab: Емодзі вашої організації
   category:
     smileys: Смайлики
     hands: Жести руками

@@ -179,9 +179,14 @@ pub(super) fn inline_html_exact(content: &str, marks: &[Mark], titled: &[String]
             .collect();
         // An emoji is an object, not a continuing format, even next to an identical one.
         let mut custom = None;
+        let mut emoticon = None;
         active.retain(|kind| match kind {
             MarkKind::CustomEmoji(key) => {
                 custom = Some(key.as_str());
+                false
+            }
+            MarkKind::Emoticon(id) => {
+                emoticon = Some(id.as_str());
                 false
             }
             _ => true,
@@ -213,6 +218,8 @@ pub(super) fn inline_html_exact(content: &str, marks: &[Mark], titled: &[String]
             html.push_str(&escape_html(&format!(":{}:", emoji.name)));
         } else if let Some(key) = custom {
             html.push_str(&crate::emoticon_tags::custom_span(key));
+        } else if let Some(id) = emoticon.filter(|_| !active.contains(&&MarkKind::Code)) {
+            html.push_str(&crate::emoticon_tags::emoticon_hint(id, &content[segment]));
         } else {
             html.push_str(&escape_html(&content[segment]));
         }

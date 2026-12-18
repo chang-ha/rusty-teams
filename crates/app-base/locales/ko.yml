@@ -1901,6 +1901,7 @@ fun_picker:
   recent: "최근"
   custom: "사용자 지정"
   all_emojis: "모든 이모지"
+  custom_tab: "조직의 이모지"
   category:
     smileys: "스마일"
     hands: "손 동작"

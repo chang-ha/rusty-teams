@@ -1326,16 +1326,45 @@ impl Composer {
         cx: &mut Context<Self>,
     ) {
         match event {
-            FunPickerEvent::Emoji(glyph) => self.insert_emoji(glyph, window, cx),
+            FunPickerEvent::Emoji { glyph, id } => {
+                self.insert_emoji(glyph, id.as_deref(), window, cx)
+            }
+            FunPickerEvent::Custom(key) => self.insert_custom_emoji(key, window, cx),
             FunPickerEvent::Image(image) => self.insert_remote_image(image.clone(), window, cx),
         }
     }
 
-    fn insert_emoji(&mut self, glyph: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// `id` is the emoticon the user picked when its glyph alone would send another one.
+    fn insert_emoji(
+        &mut self,
+        glyph: &str,
+        id: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let range = self.selection(cx);
-        let cursor = range.end;
-        self.replace_text(range, glyph, cursor, window, cx);
+        match id {
+            Some(id) => {
+                self.conversion = None;
+                let cursor = self.draft.replace_with_emoticon(range, glyph, id);
+                self.commit(Some(cursor), window, cx);
+            }
+            None => {
+                let cursor = range.end;
+                self.replace_text(range, glyph, cursor, window, cx);
+            }
+        }
         self.remember_emoji(glyph, cx);
+        cx.notify();
+    }
+
+    fn insert_custom_emoji(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let range = self.selection(cx);
+        // Different custom emoji share the same input marker and cursor.
+        self.conversion = None;
+        let cursor = self.draft.replace_with_custom_emoji(range, key);
+        self.commit(Some(cursor), window, cx);
+        self.remember_emoji(key, cx);
         cx.notify();
     }
 

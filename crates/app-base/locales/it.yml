@@ -1901,6 +1901,7 @@ fun_picker:
   recent: Usati di recente
   custom: Personalizzati
   all_emojis: Tutte le emoji
+  custom_tab: "Emoji dell'organizzazione"
   category:
     smileys: "Faccine"
     hands: "Gesti con le mani"

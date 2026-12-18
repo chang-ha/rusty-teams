@@ -1901,6 +1901,7 @@ fun_picker:
   recent: Nedávno použité
   custom: Vlastné
   all_emojis: Všetky emoji
+  custom_tab: Emoji vašej organizácie
   category:
     smileys: "Smajlíci"
     hands: "Gestá rúk"

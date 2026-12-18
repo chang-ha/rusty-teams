@@ -1901,6 +1901,7 @@ fun_picker:
   recent: Recently used
   custom: Custom
   all_emojis: All emojis
+  custom_tab: Your org's emoji
   category:
     smileys: Smilies
     hands: Hand gestures

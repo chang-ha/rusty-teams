@@ -8,9 +8,10 @@ macro_rules! symbols {
     };
 }
 
-const SYMBOLS: [(&str, &[u8]); 209] = symbols![
+const SYMBOLS: [(&str, &[u8]); 215] = symbols![
     "account_circle",
     "add",
+    "add_reaction",
     "alarm",
     "alternate_email",
     "apartment",
@@ -75,6 +76,7 @@ const SYMBOLS: [(&str, &[u8]); 209] = symbols![
     "drafts",
     "edit",
     "edit_note",
+    "emoji_transportation",
     "error",
     "event",
     "favorite",
@@ -120,6 +122,7 @@ const SYMBOLS: [(&str, &[u8]); 209] = symbols![
     "language",
     "left_panel_close",
     "left_panel_open",
+    "lightbulb",
     "link",
     "list",
     "location_on",
@@ -148,6 +151,7 @@ const SYMBOLS: [(&str, &[u8]); 209] = symbols![
     "pause",
     "person",
     "person_add",
+    "pets",
     "photo_camera",
     "picture_in_picture_alt",
     "play_arrow",
@@ -161,6 +165,7 @@ const SYMBOLS: [(&str, &[u8]); 209] = symbols![
     "refresh",
     "remove",
     "reply",
+    "restaurant",
     "right_panel_close",
     "right_panel_open",
     "rocket_launch",
@@ -179,6 +184,7 @@ const SYMBOLS: [(&str, &[u8]); 209] = symbols![
     "spellcheck",
     "spinner_arc",
     "spinner_track",
+    "sports_soccer",
     "star",
     "star_fill",
     "status_available",
