@@ -27,6 +27,14 @@ pub fn bounded(source: impl Into<ImageSource>) -> ImageSource {
     }
 }
 
+/// The decoded frames of the picture at `path`, loaded as [`bounded`] loads them, for an element
+/// that draws the frames itself. None until it has loaded or when it cannot be read; the view
+/// asking is notified once it has loaded.
+pub fn load_path(path: PathBuf, window: &mut Window, cx: &mut App) -> Option<Arc<RenderImage>> {
+    let resource = Resource::Path(path.into());
+    load(Request::Full(&resource), window, cx)?.ok()
+}
+
 /// Like [`bounded`], but a still picture is decoded scaled down to at most [`PREVIEW_EDGE`] pixels, for thumbnails of full-size photos.
 pub fn preview(path: PathBuf) -> ImageSource {
     let path: Arc<Path> = path.into();

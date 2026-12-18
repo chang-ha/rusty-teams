@@ -50,44 +50,68 @@ impl Offer {
         }
     }
 
-    /// A cell is offered when what it sends is a reaction this picker can make.
-    fn offers(self, item: &PickerItem) -> bool {
-        reaction_value(item, 0).is_some_and(|value| self.allows(&value))
+    /// A cell is offered when it is the reaction it sends and this picker can make that one.
+    fn offers(self, item: &PickerItem, tone: u8) -> bool {
+        sent_as(item, tone).as_ref() == Some(item) && self.allows(&reaction_value(item, tone))
     }
 }
 
 /// What reacting with `item` in skin tone `tone` sends: the emoji's glyph, or the organisation
-/// emoji's key. None for a Teams emoticon drawn on another emoticon's glyph (the stingray on 🙂):
-/// a reaction names its emoji by glyph, so it would send the other one.
-fn reaction_value(item: &PickerItem, tone: u8) -> Option<String> {
+/// emoji's key.
+fn reaction_value(item: &PickerItem, tone: u8) -> String {
     match item {
-        PickerItem::Emoticon(emoticon) => emoticon
-            .send_id()
-            .is_none()
-            .then(|| emoticon.glyph_with_tone(tone)),
-        PickerItem::Glyph(glyph) => Some(emoticons::with_tone(glyph, tone)),
-        PickerItem::Custom(key) => Some(key.clone()),
+        PickerItem::Emoticon(emoticon) => emoticon.glyph_with_tone(tone),
+        PickerItem::Glyph(glyph) => emoticons::with_tone(glyph, tone),
+        PickerItem::Custom(key) => key.clone(),
+    }
+}
+
+/// The emoticon a reaction with `item` turns out as. A reaction names a Teams emoticon by the
+/// glyph it is drawn on, and the chat service keys a glyph by its first emoticon: 🙂 is `smile`,
+/// never the stingray drawn on it, and a plain 👍 is `like`, while 👍🏼 is `yes-tone2`. None for
+/// an emoticon on a borrowed glyph that no reaction key names.
+fn sent_as(item: &PickerItem, tone: u8) -> Option<PickerItem> {
+    let PickerItem::Emoticon(emoticon) = item else {
+        return Some(item.clone());
+    };
+    let keyed = chatsvc::reaction_key(&emoticon.glyph_with_tone(tone))
+        .and_then(|key| emoticons::by_id(emoticons::base_id(&key)));
+    match keyed {
+        Some(sent) => Some(PickerItem::Emoticon(sent)),
+        None => emoticon.send_id().is_none().then(|| item.clone()),
     }
 }
 
 /// The grid's rows: like Teams, the recent reactions, its sections and the organisation's emoji,
-/// or a search's finds, each only where it is a reaction `offer` can make.
-fn reaction_rows(query: &str, recent: &[String], custom: &[String], offer: Offer) -> Vec<EmojiRow> {
+/// or a search's finds, each only where it is a reaction `offer` can make in skin tone `tone`.
+/// A Teams section or a find by Teams name keeps only the emoticons that are their own reaction;
+/// a recent reaction or a find by glyph shows as the emoticon it sends.
+fn reaction_rows(
+    query: &str,
+    recent: &[String],
+    custom: &[String],
+    offer: Offer,
+    tone: u8,
+) -> Vec<EmojiRow> {
+    let as_reaction = |entry: &str| sent_as(&PickerItem::of(entry), tone);
     if query.is_empty() {
-        let recent = recent.iter().map(|entry| PickerItem::of(entry)).collect();
-        return browse_rows(recent, |item| offer.offers(item), custom);
+        let recent = recent
+            .iter()
+            .filter_map(|entry| as_reaction(entry))
+            .collect();
+        return browse_rows(recent, |item| offer.offers(item, tone), custom);
     }
     let mut found: Vec<PickerItem> = Vec::new();
     let hits = search_reactions(query, recent, custom)
         .into_iter()
-        .map(|hit| PickerItem::of(&hit))
+        .filter_map(|hit| as_reaction(&hit))
         .chain(
             emoticons::named(query.trim_matches(':'))
                 .into_iter()
                 .map(PickerItem::Emoticon),
         );
     for item in hits {
-        if offer.offers(&item) && !found.contains(&item) {
+        if offer.offers(&item, tone) && !found.contains(&item) {
             found.push(item);
         }
     }
@@ -172,15 +196,24 @@ impl ReactionPicker {
             on_done,
             popover,
         });
-        self.selected = selected
+        let selected: HashSet<String> = selected
             .iter()
             .map(|glyph| emoticons::without_tone(glyph))
             .collect();
-        self.mark_selected(cx);
+        // The popover sets its target on every render; the marks change only with the reactions.
+        if selected != self.selected {
+            self.selected = selected;
+            self.mark_selected(cx);
+        }
         if self.offer != offer {
             self.offer = offer;
             self.refresh_rows(false, cx);
         }
+    }
+
+    /// The popover closed: no pointer is over a cell any more.
+    pub fn closed(&mut self, cx: &mut Context<Self>) {
+        self.grid.update(cx, EmojiGrid::stop_play);
     }
 
     pub fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -227,8 +260,8 @@ impl ReactionPicker {
             }
             InputEvent::PressEnter { .. } => {
                 let first = self.grid.read(cx).first_item();
-                if let Some(value) = first.and_then(|item| reaction_value(&item, self.skin_tone)) {
-                    self.pick(&value, false, window, cx);
+                if let Some(item) = first {
+                    self.pick(&reaction_value(&item, self.skin_tone), false, window, cx);
                 }
             }
             _ => {}
@@ -239,7 +272,7 @@ impl ReactionPicker {
     fn refresh_rows(&mut self, keep_scroll: bool, cx: &mut Context<Self>) {
         let custom = self.custom(cx).to_vec();
         let recent = self.recent.read(cx).reaction_glyphs(&custom);
-        let rows = reaction_rows(&self.query, &recent, &custom, self.offer);
+        let rows = reaction_rows(&self.query, &recent, &custom, self.offer, self.skin_tone);
         let empty = if !self.customizing && self.app.read(cx).custom_emoji_loading() {
             tr("new_chat.searching")
         } else {
@@ -254,25 +287,30 @@ impl ReactionPicker {
     fn mark_selected(&self, cx: &mut Context<Self>) {
         let selected = self.selected.clone();
         let marker = Rc::new(move |item: &PickerItem| {
-            reaction_value(item, 0).is_some_and(|value| {
-                selected.contains(&emoticons::without_tone(&reaction_glyph(&value)))
-            })
+            selected.contains(&emoticons::without_tone(&reaction_glyph(&reaction_value(
+                item, 0,
+            ))))
         });
         self.grid
             .update(cx, |grid, cx| grid.set_marker(Some(marker), cx));
     }
 
     fn on_grid_pick(&mut self, pick: &GridPick, window: &mut Window, cx: &mut Context<Self>) {
-        if pick.tone_chosen {
+        if pick.tone_chosen && pick.tone != self.skin_tone {
             self.skin_tone = pick.tone;
             if !self.customizing {
                 self.app
                     .update(cx, |state, cx| state.set_skin_tone(pick.tone, cx));
             }
+            // Which emoticon a glyph reacts as depends on the tone.
+            self.refresh_rows(true, cx);
         }
-        if let Some(value) = reaction_value(&pick.item, pick.tone) {
-            self.pick(&value, pick.keep_open, window, cx);
-        }
+        self.pick(
+            &reaction_value(&pick.item, pick.tone),
+            pick.keep_open,
+            window,
+            cx,
+        );
     }
 
     fn pick(&mut self, glyph: &str, keep_open: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -385,7 +423,7 @@ impl Render for ReactionPicker {
 #[cfg(test)]
 mod tests {
     use super::{
-        EMOJI_COLUMNS, Offer, PickerItem, reaction_rows, reaction_value, search_reactions,
+        EMOJI_COLUMNS, Offer, PickerItem, reaction_rows, reaction_value, search_reactions, sent_as,
     };
     use crate::emoticons;
     use crate::views::emoji_grid::{CUSTOM_LABEL, EmojiRow, RECENT_LABEL, emoji_sections};
@@ -403,21 +441,40 @@ mod tests {
         assert!(!Offer::DefaultReactions.allows(french_flag));
     }
 
+    fn emoticon(id: &str) -> PickerItem {
+        PickerItem::Emoticon(emoticons::by_id(id).unwrap())
+    }
+
     #[test]
-    fn an_emoticon_on_another_emoticons_glyph_is_no_reaction() {
-        let smile = PickerItem::Emoticon(emoticons::by_id("smile").unwrap());
-        let stingray = PickerItem::Emoticon(emoticons::by_id("stingray").unwrap());
-        assert_eq!(reaction_value(&smile, 0).as_deref(), Some("\u{1F642}"));
-        assert_eq!(reaction_value(&stingray, 0), None);
-        for offer in [Offer::Any, Offer::ChatReactions, Offer::DefaultReactions] {
-            assert!(!offer.offers(&stingray), "{offer:?}");
-        }
-        let yes = PickerItem::Emoticon(emoticons::by_id("yes").unwrap());
+    fn a_cell_is_the_emoticon_its_reaction_sends() {
+        let (smile, stingray) = (emoticon("smile"), emoticon("stingray"));
+        let (like, yes) = (emoticon("like"), emoticon("yes"));
+        assert_eq!(reaction_value(&smile, 0), "\u{1F642}");
         assert_eq!(
-            reaction_value(&yes, 2).as_deref(),
-            Some("\u{1F44D}\u{1F3FC}"),
+            sent_as(&stingray, 0),
+            Some(smile.clone()),
+            "a reaction names the glyph, and 🙂 is the smile"
+        );
+        assert_eq!(
+            sent_as(&yes, 0),
+            Some(like.clone()),
+            "a plain 👍 is Teams' like"
+        );
+        assert_eq!(sent_as(&yes, 2), Some(yes.clone()), "👍🏼 is yes-tone2");
+        assert_eq!(sent_as(&like, 2), Some(like.clone()));
+        assert_eq!(
+            reaction_value(&yes, 2),
+            "\u{1F44D}\u{1F3FC}",
             "a reaction takes the picker's skin tone"
         );
+        for offer in [Offer::Any, Offer::ChatReactions] {
+            assert!(!offer.offers(&stingray, 0), "{offer:?}");
+            assert!(
+                offer.offers(&like, 0) && !offer.offers(&yes, 0),
+                "{offer:?}"
+            );
+            assert!(offer.offers(&like, 2) && offer.offers(&yes, 2), "{offer:?}");
+        }
     }
 
     fn cells(rows: &[EmojiRow]) -> Vec<PickerItem> {
@@ -433,7 +490,7 @@ mod tests {
     fn browsing_lists_the_teams_sections_with_what_the_chat_can_react_with() {
         let custom = vec!["party;0-demo-party".to_owned()];
         let recent = vec!["\u{1F44D}".to_owned(), "party;0-demo-party".to_owned()];
-        let rows = reaction_rows("", &recent, &custom, Offer::ChatReactions);
+        let rows = reaction_rows("", &recent, &custom, Offer::ChatReactions, 0);
         let labels: Vec<_> = emoji_sections(&rows)
             .iter()
             .map(|(label, ..)| *label)
@@ -445,18 +502,36 @@ mod tests {
             "Teams' own sections"
         );
         let items = cells(&rows);
-        assert!(items.iter().all(|item| Offer::ChatReactions.offers(item)));
         assert!(
             items
                 .iter()
-                .any(|item| matches!(item, PickerItem::Emoticon(emoticon) if emoticon.id == "yes"))
+                .all(|item| Offer::ChatReactions.offers(item, 0))
         );
+        assert_eq!(
+            items.first(),
+            Some(&emoticon("like")),
+            "the recent 👍 shows as the like it sends"
+        );
+        assert!(!items.contains(&emoticon("yes")));
+        let toned = cells(&reaction_rows(
+            "",
+            &recent,
+            &custom,
+            Offer::ChatReactions,
+            2,
+        ));
+        assert_eq!(
+            toned.first(),
+            Some(&emoticon("yes")),
+            "with a tone 👍 is yes"
+        );
+        assert!(toned.contains(&emoticon("like")));
         for row in &rows {
             if let EmojiRow::Cells(items) = row {
                 assert!(items.len() <= EMOJI_COLUMNS);
             }
         }
-        let defaults = reaction_rows("", &recent, &[], Offer::DefaultReactions);
+        let defaults = reaction_rows("", &recent, &[], Offer::DefaultReactions, 0);
         assert!(
             cells(&defaults)
                 .iter()
@@ -467,10 +542,10 @@ mod tests {
 
     #[test]
     fn a_search_finds_reactions_by_teams_names_too_without_sections() {
-        let rows = reaction_rows("thumbs", &[], &[], Offer::ChatReactions);
+        let rows = reaction_rows("thumbs", &[], &[], Offer::ChatReactions, 0);
         assert!(!rows.is_empty());
         assert!(emoji_sections(&rows).is_empty());
-        let none = reaction_rows("stingray", &[], &[], Offer::Any);
+        let none = reaction_rows("stingray", &[], &[], Offer::Any, 0);
         assert!(
             cells(&none).is_empty(),
             "the stingray cannot be sent as a reaction"

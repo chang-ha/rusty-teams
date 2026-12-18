@@ -359,9 +359,13 @@ impl Render for Composer {
                         .icon(symbol("mood", COMPOSER_ICON_SIZE, theme::text_muted())),
                 )
                 .on_open_change(move |open, window, cx| {
-                    if *open {
-                        reset_picker.update(cx, |picker, cx| picker.reset(window, cx));
-                    }
+                    reset_picker.update(cx, |picker, cx| {
+                        if *open {
+                            picker.reset(window, cx);
+                        } else {
+                            picker.closed(cx);
+                        }
+                    });
                 })
                 .content(move |_, _, cx| {
                     let popover = cx.entity().downgrade();

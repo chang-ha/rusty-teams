@@ -9,7 +9,7 @@ use gpui_kit::*;
 use teams_core::JumboEmoji;
 
 use super::frame_sheet::{Playback, frame_sheet, play_duration, still_frame};
-use super::image_memory::bounded;
+use super::image_memory::load_path;
 use crate::emoticons::{self, StripLoader};
 use crate::theme;
 
@@ -132,14 +132,7 @@ struct JumboCustom {
 
 impl RenderOnce for JumboCustom {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let decoded = self
-            .path
-            .and_then(|path| match bounded(path) {
-                ImageSource::Custom(load) => load(window, cx),
-                _ => None,
-            })
-            .and_then(Result::ok);
-        let Some(image) = decoded else {
+        let Some(image) = self.path.and_then(|path| load_path(path, window, cx)) else {
             return div()
                 .h(px(EMOTICON_SIZE))
                 .flex()

@@ -235,6 +235,11 @@ impl FunPicker {
         self.popover = Some(popover);
     }
 
+    /// The popover closed: no pointer is over a cell any more.
+    pub fn closed(&mut self, cx: &mut Context<Self>) {
+        self.grid.update(cx, EmojiGrid::stop_play);
+    }
+
     pub fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let store = self.app.read(cx).store.clone();
         self.recent.reload(&store);

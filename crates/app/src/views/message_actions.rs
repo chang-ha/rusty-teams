@@ -158,9 +158,13 @@ fn picker_popover(
         .trigger(trigger)
         .on_open_change(move |open, window, cx| {
             pin(*open, window, cx);
-            if *open {
-                picker_reset.update(cx, |picker, cx| picker.reset(window, cx));
-            }
+            picker_reset.update(cx, |picker, cx| {
+                if *open {
+                    picker.reset(window, cx);
+                } else {
+                    picker.closed(cx);
+                }
+            });
         })
         .content(move |_, _, cx| {
             let popover = cx.entity().downgrade();

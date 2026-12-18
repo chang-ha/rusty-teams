@@ -10,7 +10,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::frame_sheet::{Playback, frame_sheet, still_frame};
-use super::image_memory::{bounded, release};
+use super::image_memory::{bounded, load_path, release};
 use super::skin_tone_choices::{tone_badge, tone_choices};
 use super::widgets::symbol;
 use crate::app_state::{AppEvent, AppState};
@@ -98,7 +98,19 @@ pub fn browse_rows(
     custom: &[String],
 ) -> Vec<EmojiRow> {
     let mut rows = Vec::new();
-    let recent: Vec<PickerItem> = recent.into_iter().filter(|item| offered(item)).collect();
+    // A recent emoji used in two skin tones is one cell, which shows the picker's tone.
+    let mut seen = Vec::new();
+    let recent: Vec<PickerItem> = recent
+        .into_iter()
+        .filter(|item| offered(item))
+        .filter(|item| {
+            let first = !seen.contains(item);
+            if first {
+                seen.push(item.clone());
+            }
+            first
+        })
+        .collect();
     if !recent.is_empty() {
         rows.push(EmojiRow::Header(RECENT_LABEL));
         rows.extend(chunked(recent));
@@ -289,7 +301,7 @@ pub struct EmojiGrid {
     marker: Option<Marker>,
     /// Shown in place of the list when it has no rows.
     empty_message: SharedString,
-    _images: Subscription,
+    _subscriptions: [Subscription; 2],
 }
 
 impl EventEmitter<GridPick> for EmojiGrid {}
@@ -301,6 +313,9 @@ impl EmojiGrid {
                 cx.notify();
             }
         });
+        // A play under the pointer holds its frames until it ends, so a grid that goes away
+        // ends it.
+        let released = cx.on_release(|grid, cx| release_play(grid.playing.take(), cx));
         let list = ListState::new(0, ListAlignment::Top, px(EMOJI_CELL * 4.));
         let view = cx.weak_entity();
         list.set_scroll_handler(move |_, _, cx| {
@@ -317,7 +332,7 @@ impl EmojiGrid {
             tone_menu: None,
             marker: None,
             empty_message: SharedString::default(),
-            _images: images,
+            _subscriptions: [images, released],
         }
     }
 
@@ -334,7 +349,8 @@ impl EmojiGrid {
     }
 
     /// New rows, at the top of the list or where it was scrolled. Cells move, so whatever
-    /// played is gone.
+    /// played is gone. Rows that kept their place leave the list as it is, with its play and
+    /// the section chosen in the toolbar.
     pub fn set_rows(
         &mut self,
         rows: Vec<EmojiRow>,
@@ -342,9 +358,13 @@ impl EmojiGrid {
         keep_scroll: bool,
         cx: &mut Context<Self>,
     ) {
+        let empty_message = empty_message.into();
+        if keep_scroll && rows == self.rows && empty_message == self.empty_message {
+            return;
+        }
         let top = self.list.logical_scroll_top();
         self.rows = rows;
-        self.empty_message = empty_message.into();
+        self.empty_message = empty_message;
         self.list.reset(self.rows.len());
         if keep_scroll && top.item_ix < self.rows.len() {
             self.list.scroll_to(top);
@@ -355,6 +375,13 @@ impl EmojiGrid {
         let play = self.playing.take();
         release_play(play, cx);
         cx.notify();
+    }
+
+    /// The picker closed: no pointer is over a cell any more.
+    pub fn stop_play(&mut self, cx: &mut Context<Self>) {
+        let play = self.playing.take();
+        release_play(play, cx);
+        self.tone_menu = None;
     }
 
     pub fn set_skin_tone(&mut self, tone: u8, cx: &mut Context<Self>) {
@@ -486,13 +513,7 @@ impl EmojiGrid {
             .directory
             .image(&emoji.image_url())
             .map(|image| image.path.clone());
-        let decoded = path
-            .and_then(|path| match bounded(path) {
-                ImageSource::Custom(load) => load(window, cx),
-                _ => None,
-            })
-            .and_then(Result::ok);
-        let Some(image) = decoded else {
+        let Some(image) = path.and_then(|path| load_path(path, window, cx)) else {
             return div()
                 .truncate()
                 .text_size(px(12.))
@@ -747,7 +768,7 @@ impl Render for EmojiGrid {
 mod tests {
     use super::{
         CUSTOM_LABEL, EMOJI_COLUMNS, EmojiRow, PickerItem, PlaySource, RECENT_LABEL,
-        active_section, emoji_rows, emoji_sections,
+        active_section, browse_rows, emoji_rows, emoji_sections,
     };
     use crate::emoticons;
 
@@ -887,6 +908,56 @@ mod tests {
                 grid.hover_cell(3, false, Some(PlaySource::Custom), cx)
             });
             assert!(grid.read(cx).playing.is_none());
+        });
+    }
+
+    #[test]
+    fn a_recent_emoji_in_two_skin_tones_is_one_cell() {
+        let yes = PickerItem::Emoticon(emoticons::by_id("yes").unwrap());
+        let rows = browse_rows(vec![yes.clone(), yes.clone()], |_| true, &[]);
+        assert_eq!(rows[0], EmojiRow::Header(RECENT_LABEL));
+        assert_eq!(rows[1], EmojiRow::Cells(vec![yes]));
+    }
+
+    #[gpui_kit::test]
+    fn a_play_ends_when_the_picker_closes_or_the_grid_goes(cx: &mut gpui_kit::TestAppContext) {
+        use super::{AppState, EmojiGrid, StripLoader};
+        use crate::app_state::Mode;
+        use gpui_kit::AppContext as _;
+        use std::sync::Arc;
+        use store::Store;
+
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let app = cx.new(|_| AppState::new(store, Mode::default()));
+        let smile = emoticons::by_id("smile").unwrap().strip_source(30, 0);
+        let grid = cx.new(|cx| EmojiGrid::new(app.clone(), cx));
+        cx.update(|cx| {
+            cx.fetch_asset::<StripLoader>(&smile);
+            grid.update(cx, |grid, cx| {
+                grid.hover_cell(1, true, Some(PlaySource::Strip(smile.clone())), cx);
+                // Custom emoji that loaded without changing the rows leave the play running.
+                grid.set_rows(Vec::new(), "", true, cx);
+            });
+            assert_eq!(grid.read(cx).play_generation(1), Some(1));
+            grid.update(cx, EmojiGrid::stop_play);
+            assert!(grid.read(cx).playing.is_none());
+            assert!(
+                !cx.has_asset::<StripLoader>(&smile),
+                "closing the picker frees the strip"
+            );
+            cx.fetch_asset::<StripLoader>(&smile);
+            grid.update(cx, |grid, cx| {
+                grid.hover_cell(1, true, Some(PlaySource::Strip(smile.clone())), cx)
+            });
+        });
+        drop(grid);
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert!(
+                !cx.has_asset::<StripLoader>(&smile),
+                "a grid that goes frees its play"
+            )
         });
     }
 }

@@ -25,14 +25,8 @@ pub fn frame_sheet(
 ) -> AnyElement {
     let ends = frame_ends(&image);
     let period = ends.last().copied().unwrap_or_default();
-    let shortest = ends
-        .iter()
-        .scan(Duration::ZERO, |start, end| {
-            let delay = *end - *start;
-            *start = *end;
-            Some(delay)
-        })
-        .filter(|delay| !delay.is_zero())
+    let shortest = (0..image.frame_count())
+        .map(|index| shown_for(image.delay(index).into()))
         .min();
     let (Some(shortest), true) = (shortest, ends.len() > 1) else {
         return Frame { image, index: 0 }.into_any_element();
@@ -70,10 +64,20 @@ pub fn play_duration(image: &RenderImage) -> Duration {
 fn frame_ends(image: &RenderImage) -> Vec<Duration> {
     (0..image.frame_count())
         .scan(Duration::ZERO, |end, index| {
-            *end += Duration::from(image.delay(index));
+            *end += shown_for(image.delay(index).into());
             Some(*end)
         })
         .collect()
+}
+
+/// How long a frame that asks for `delay` shows. Browsers, and so Teams, show a GIF frame of
+/// 10 ms or less for 100 ms: many GIFs ask for 0 and mean the speed of an old browser.
+fn shown_for(delay: Duration) -> Duration {
+    if delay <= Duration::from_millis(10) {
+        Duration::from_millis(100)
+    } else {
+        delay
+    }
 }
 
 /// The frame shown `delta` of the way through `loops` loops of frames ending at `ends`.
@@ -114,10 +118,19 @@ impl RenderOnce for Frame {
 mod tests {
     use std::time::Duration;
 
-    use super::frame_index;
+    use super::{frame_index, shown_for};
 
     fn ms(values: &[u64]) -> Vec<Duration> {
         values.iter().copied().map(Duration::from_millis).collect()
+    }
+
+    #[test]
+    fn a_frame_of_ten_ms_or_less_shows_for_a_tenth_of_a_second_as_in_a_browser() {
+        let shown = |delay_ms| shown_for(Duration::from_millis(delay_ms)).as_millis();
+        assert_eq!(
+            [shown(0), shown(10), shown(11), shown(40)],
+            [100, 100, 11, 40]
+        );
     }
 
     #[test]
