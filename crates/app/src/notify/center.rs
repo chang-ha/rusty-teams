@@ -81,6 +81,58 @@ enum CallToast {
     Meeting(u64),
 }
 
+#[derive(Clone, Copy)]
+struct PopupArea {
+    work: WorkArea,
+    #[cfg(windows)]
+    native: bool,
+}
+
+impl PopupArea {
+    fn display_id(self, cx: &App) -> Option<DisplayId> {
+        // Only Windows provides the native work area used for global placement here.
+        // macOS uses screen-relative bounds, and Wayland layer cards use compositor anchors.
+        #[cfg(windows)]
+        {
+            if self.native {
+                return display_for_work_area(
+                    self.work,
+                    cx.displays()
+                        .iter()
+                        .map(|display| (display.id(), display.visible_bounds())),
+                );
+            }
+            cx.primary_display().map(|display| display.id())
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = cx;
+            None
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+fn display_for_work_area(
+    area: WorkArea,
+    displays: impl IntoIterator<Item = (DisplayId, Bounds<Pixels>)>,
+) -> Option<DisplayId> {
+    // GPUI's Windows visible bounds are rcWork divided by that monitor's DPI scale.
+    let logical = |physical: i32| px(physical as f32 / area.scale);
+    let bounds = Bounds::new(
+        point(logical(area.left), logical(area.top)),
+        size(
+            logical(area.right - area.left),
+            logical(area.bottom - area.top),
+        ),
+    );
+    let mut matches = displays
+        .into_iter()
+        .filter(|(_, visible_bounds)| *visible_bounds == bounds);
+    let (id, _) = matches.next()?;
+    matches.next().is_none().then_some(id)
+}
+
 struct OpenWindow {
     handle: AnyWindowHandle,
     native: Option<NativeHandle>,
@@ -987,20 +1039,29 @@ impl NotificationCenter {
         self.stack.visible().iter().map(|toast| toast.id).collect()
     }
 
-    fn work_area(&self, cx: &App) -> WorkArea {
-        if let Some(area) = self.main_native.and_then(platform::work_area) {
-            return area;
+    fn work_area(&self, cx: &App) -> PopupArea {
+        #[cfg(windows)]
+        if let Some(work) = self
+            .main_native
+            .and_then(platform::work_area)
+            .or_else(|| platform::work_area_at(0, 0))
+        {
+            return PopupArea { work, native: true };
         }
         let bounds = cx
             .primary_display()
             .map(|display| display.bounds())
             .unwrap_or_else(|| Bounds::new(point(px(0.), px(0.)), size(px(1280.), px(720.))));
-        WorkArea {
-            left: f32::from(bounds.origin.x) as i32,
-            top: f32::from(bounds.origin.y) as i32,
-            right: f32::from(bounds.origin.x + bounds.size.width) as i32,
-            bottom: f32::from(bounds.origin.y + bounds.size.height) as i32,
-            scale: 1.,
+        PopupArea {
+            work: WorkArea {
+                left: f32::from(bounds.origin.x) as i32,
+                top: f32::from(bounds.origin.y) as i32,
+                right: f32::from(bounds.origin.x + bounds.size.width) as i32,
+                bottom: f32::from(bounds.origin.y + bounds.size.height) as i32,
+                scale: 1.,
+            },
+            #[cfg(windows)]
+            native: false,
         }
     }
 
@@ -1113,7 +1174,7 @@ impl NotificationCenter {
         }
         let area = self.work_area(cx);
         let heights: Vec<f32> = rings.iter().map(|(_, height)| *height).collect();
-        let slots = layout::stack_slots(area, self.settings.corner, &heights, false);
+        let slots = layout::stack_slots(area.work, self.settings.corner, &heights, false);
         for ((key, _), slot) in rings.iter().zip(slots.toasts.iter()) {
             self.place_call_toast(*key, *slot, area, cx);
         }
@@ -1182,7 +1243,7 @@ impl NotificationCenter {
             .collect();
         heights.extend(call_toasts.iter().map(|(_, height)| *height));
         let with_hide_all = visible.len() > 1 || self.stack.queued_count() > 0;
-        let slots = layout::stack_slots(area, self.settings.corner, &heights, with_hide_all);
+        let slots = layout::stack_slots(area.work, self.settings.corner, &heights, with_hide_all);
         for (id, slot) in visible.iter().zip(slots.toasts.iter()) {
             self.place_toast(*id, *slot, area, cx);
         }
@@ -1199,7 +1260,7 @@ impl NotificationCenter {
         &mut self,
         key: CallToast,
         slot: Slot,
-        area: WorkArea,
+        area: PopupArea,
         cx: &mut Context<Self>,
     ) {
         let Some(window) = self.call_windows.get(&key) else {
@@ -1215,7 +1276,7 @@ impl NotificationCenter {
             return;
         }
         if let Some(native) = window.native {
-            let offset = self.slide_offset(window.opened, area);
+            let offset = self.slide_offset(window.opened, area.work);
             window.place(native, slot, slot.x + offset, cx);
         }
     }
@@ -1224,13 +1285,14 @@ impl NotificationCenter {
         &mut self,
         key: CallToast,
         slot: Slot,
-        area: WorkArea,
+        area: PopupArea,
         cx: &mut Context<Self>,
     ) {
         if !self.call_opening.insert(key) {
             return;
         }
-        let options = ring_card_options(slot, area);
+        let display_id = area.display_id(cx);
+        let options = ring_card_options(slot, area.work, display_id);
         // A Wayland client cannot place its own window, so the card goes on the layer shell
         // where the compositor has one (KDE, wlroots). When the desktop notification daemon
         // supports `actions`, do not fall back to an unanchored plain window that duplicates the
@@ -1243,13 +1305,21 @@ impl NotificationCenter {
             }
             CallCardMode::LayerShellOnly => {
                 let corner = self.settings.corner;
-                (corner_card_options(slot, area, corner), None, true)
+                (
+                    corner_card_options(slot, area.work, corner, display_id),
+                    None,
+                    true,
+                )
             }
             CallCardMode::CardWithFallback => {
                 if cx.compositor_name() == "Wayland" && !LAYER_SHELL_REFUSED.load(Ordering::Relaxed)
                 {
                     let corner = self.settings.corner;
-                    (corner_card_options(slot, area, corner), Some(options), true)
+                    (
+                        corner_card_options(slot, area.work, corner, display_id),
+                        Some(options),
+                        true,
+                    )
                 } else {
                     (options, None, false)
                 }
@@ -1414,7 +1484,7 @@ impl NotificationCenter {
         }
     }
 
-    fn place_toast(&mut self, id: u64, slot: Slot, area: WorkArea, cx: &mut Context<Self>) {
+    fn place_toast(&mut self, id: u64, slot: Slot, area: PopupArea, cx: &mut Context<Self>) {
         if !self.windows.contains_key(&id) {
             self.open_toast_window(id, slot, area, cx);
             return;
@@ -1422,7 +1492,7 @@ impl NotificationCenter {
         let offset = self
             .windows
             .get(&id)
-            .map(|window| self.slide_offset(window.opened, area))
+            .map(|window| self.slide_offset(window.opened, area.work))
             .unwrap_or(0);
         if let Some(window) = self.windows.get(&id)
             && let Some(native) = window.native
@@ -1431,12 +1501,12 @@ impl NotificationCenter {
         }
     }
 
-    fn open_toast_window(&mut self, id: u64, slot: Slot, area: WorkArea, cx: &mut Context<Self>) {
+    fn open_toast_window(&mut self, id: u64, slot: Slot, area: PopupArea, cx: &mut Context<Self>) {
         if !self.opening.insert(id) {
             return;
         }
         open_popup(
-            popup_options(slot, area),
+            popup_options(slot, area.work, area.display_id(cx)),
             cx,
             move |center, window, cx| cx.new(|cx| ToastView::new(center, id, window, cx)),
             move |this, window| {
@@ -1448,7 +1518,7 @@ impl NotificationCenter {
         );
     }
 
-    fn sync_pill(&mut self, slot: Option<Slot>, area: WorkArea, cx: &mut Context<Self>) {
+    fn sync_pill(&mut self, slot: Option<Slot>, area: PopupArea, cx: &mut Context<Self>) {
         let Some(slot) = slot else {
             if let Some(pill) = self.pill.take() {
                 pill.handle
@@ -1460,7 +1530,7 @@ impl NotificationCenter {
         if self.pill.is_none() && !self.pill_opening {
             self.pill_opening = true;
             open_popup(
-                popup_options(slot, area),
+                popup_options(slot, area.work, area.display_id(cx)),
                 cx,
                 |center, _, cx| cx.new(|cx| PillView::new(center, cx)),
                 |this, window| {
@@ -2715,23 +2785,28 @@ fn parse_logical_key(key: &str) -> Option<DesktopKey> {
     }
 }
 
-fn ring_card_options(slot: Slot, area: WorkArea) -> WindowOptions {
+fn ring_card_options(slot: Slot, area: WorkArea, display_id: Option<DisplayId>) -> WindowOptions {
     // Wayland treats PopUp as a normal toplevel, so Hyprland tiles ring and meeting cards.
     #[cfg(target_os = "linux")]
     {
-        let mut options = popup_options(slot, area);
+        let mut options = popup_options(slot, area, display_id);
         options.kind = WindowKind::Floating;
         return options;
     }
     #[cfg(not(target_os = "linux"))]
-    popup_options(slot, area)
+    popup_options(slot, area, display_id)
 }
 
 /// The card as a layer-shell surface held in the notification corner, at the slot's distance
 /// from that corner's edges. The compositor keeps it clear of panels and above windows.
 /// `area` need not be the real screen (Wayland does not tell): only the distances are used.
 #[cfg(target_os = "linux")]
-fn corner_card_options(slot: Slot, area: WorkArea, corner: super::rules::Corner) -> WindowOptions {
+fn corner_card_options(
+    slot: Slot,
+    area: WorkArea,
+    corner: super::rules::Corner,
+    display_id: Option<DisplayId>,
+) -> WindowOptions {
     use gpui_kit::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
 
     let logical = |physical: i32| px(physical.max(0) as f32 / area.scale);
@@ -2765,7 +2840,7 @@ fn corner_card_options(slot: Slot, area: WorkArea, corner: super::rules::Corner)
             none
         },
     );
-    let mut options = popup_options(slot, area);
+    let mut options = popup_options(slot, area, display_id);
     options.kind = WindowKind::LayerShell(LayerShellOptions {
         namespace: "rusty-teams-call-card".to_owned(),
         layer: Layer::Overlay,
@@ -2778,7 +2853,7 @@ fn corner_card_options(slot: Slot, area: WorkArea, corner: super::rules::Corner)
     options
 }
 
-fn popup_options(slot: Slot, area: WorkArea) -> WindowOptions {
+fn popup_options(slot: Slot, area: WorkArea, display_id: Option<DisplayId>) -> WindowOptions {
     let scale = area.scale;
     let bounds = Bounds::new(
         point(px(slot.x as f32 / scale), px(slot.y as f32 / scale)),
@@ -2789,6 +2864,7 @@ fn popup_options(slot: Slot, area: WorkArea) -> WindowOptions {
     );
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
+        display_id,
         titlebar: None,
         focus: false,
         show: true,
@@ -2891,9 +2967,14 @@ mod tests {
 
     use std::collections::HashSet;
 
-    use gpui_kit::{WindowBackgroundAppearance, WindowKind};
+    use gpui_kit::{
+        Bounds, DisplayId, WindowBackgroundAppearance, WindowBounds, WindowKind, point, px, size,
+    };
 
-    use super::{Slot, WorkArea, popup_options, preview_lines, unread_conversation_ids};
+    use super::{
+        Slot, WorkArea, display_for_work_area, popup_options, preview_lines,
+        unread_conversation_ids,
+    };
     use store::Sidebar;
 
     #[test]
@@ -2911,12 +2992,91 @@ mod tests {
             bottom: 1080,
             scale: 1.,
         };
-        let options = popup_options(slot, area);
+        let options = popup_options(slot, area, None);
         assert_eq!(
             options.window_background,
             WindowBackgroundAppearance::Transparent
         );
         assert_eq!(options.kind, WindowKind::PopUp);
+    }
+
+    #[test]
+    fn work_area_matches_a_display_left_of_the_primary() {
+        let primary = DisplayId::new(1);
+        let secondary = DisplayId::new(2);
+        let area = WorkArea {
+            left: -2560,
+            top: -1,
+            right: 0,
+            bottom: 1399,
+            scale: 1.,
+        };
+        assert_eq!(
+            display_for_work_area(
+                area,
+                [
+                    (
+                        primary,
+                        Bounds::new(point(px(0.), px(0.)), size(px(2560.), px(1400.)))
+                    ),
+                    (
+                        secondary,
+                        Bounds::new(point(px(-2560.), px(-1.)), size(px(2560.), px(1400.)))
+                    ),
+                ],
+            ),
+            Some(secondary),
+        );
+    }
+
+    #[test]
+    fn work_area_without_a_matching_display_keeps_the_default() {
+        let area = WorkArea {
+            left: 1920,
+            top: 0,
+            right: 3840,
+            bottom: 1040,
+            scale: 1.,
+        };
+        let primary = Bounds::new(point(px(0.), px(0.)), size(px(1920.), px(1040.)));
+        assert_eq!(
+            display_for_work_area(area, [(DisplayId::new(1), primary)]),
+            None
+        );
+    }
+
+    #[test]
+    fn popup_uses_the_matching_display_and_its_scale_on_mixed_dpi() {
+        let primary = Bounds::new(point(px(0.), px(0.)), size(px(1920.), px(1040.)));
+        let secondary = DisplayId::new(2);
+        let secondary_bounds =
+            Bounds::new(point(px(-2560.), px(-200.)), size(px(2560.), px(1400.)));
+        let area = WorkArea {
+            left: -3840,
+            top: -300,
+            right: 0,
+            bottom: 1800,
+            scale: 1.5,
+        };
+        let display_id = display_for_work_area(
+            area,
+            [(DisplayId::new(1), primary), (secondary, secondary_bounds)],
+        );
+        let slot = Slot {
+            x: -1248,
+            y: 1590,
+            width: 540,
+            height: 180,
+        };
+        let options = popup_options(slot, area, display_id);
+        assert_eq!(options.display_id, Some(secondary));
+        assert_eq!(
+            options.window_bounds,
+            Some(WindowBounds::Windowed(Bounds::new(
+                point(px(-832.), px(1060.)),
+                size(px(360.), px(120.)),
+            )))
+        );
     }
 
     #[cfg(target_os = "linux")]
@@ -2937,7 +3097,7 @@ mod tests {
             bottom: 1080,
             scale: 1.,
         };
-        let options = ring_card_options(slot, area);
+        let options = ring_card_options(slot, area, None);
         assert_eq!(options.kind, WindowKind::Floating);
         assert!(!options.focus);
     }
@@ -2964,7 +3124,7 @@ mod tests {
             width: 720,
             height: 280,
         };
-        let options = corner_card_options(slot, area, Corner::BottomRight);
+        let options = corner_card_options(slot, area, Corner::BottomRight, None);
         let WindowKind::LayerShell(layer) = options.kind else {
             panic!("layer shell window");
         };
@@ -2976,7 +3136,8 @@ mod tests {
             y: 24,
             ..slot
         };
-        let WindowKind::LayerShell(layer) = corner_card_options(slot, area, Corner::TopLeft).kind
+        let WindowKind::LayerShell(layer) =
+            corner_card_options(slot, area, Corner::TopLeft, None).kind
         else {
             panic!("layer shell window");
         };
