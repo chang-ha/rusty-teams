@@ -16,7 +16,8 @@ use windows::Win32::Graphics::Dwm::{
 use windows::Win32::Graphics::Gdi::{
     CreateBitmap, DEVMODEW, DISPLAY_DEVICE_ACTIVE, DISPLAY_DEVICEW, DeleteObject,
     ENUM_CURRENT_SETTINGS, EnumDisplayDevicesW, EnumDisplaySettingsW, GetMonitorInfoW, HGDIOBJ,
-    MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, MonitorFromRect, MonitorFromWindow,
+    HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, MonitorFromRect,
+    MonitorFromWindow,
 };
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::HiDpi::{
@@ -125,35 +126,17 @@ pub fn set_activatable(handle: NativeHandle, activatable: bool) {
 }
 
 pub fn work_area(handle: NativeHandle) -> Option<WorkArea> {
-    unsafe {
-        let monitor = MonitorFromWindow(hwnd(handle), MONITOR_DEFAULTTONEAREST);
-        let mut info = MONITORINFO {
-            cbSize: size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
-            return None;
-        }
-        let RECT {
-            left,
-            top,
-            right,
-            bottom,
-        } = info.rcWork;
-        let dpi = GetDpiForWindow(hwnd(handle));
-        Some(WorkArea {
-            left,
-            top,
-            right,
-            bottom,
-            scale: if dpi == 0 { 1. } else { dpi as f32 / BASE_DPI },
-        })
-    }
+    let monitor = unsafe { MonitorFromWindow(hwnd(handle), MONITOR_DEFAULTTONEAREST) };
+    monitor_work_area(monitor, Some(handle))
 }
 
 pub fn work_area_at(x: i32, y: i32) -> Option<WorkArea> {
+    let monitor = unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST) };
+    monitor_work_area(monitor, None)
+}
+
+fn monitor_work_area(monitor: HMONITOR, window: Option<NativeHandle>) -> Option<WorkArea> {
     unsafe {
-        let monitor = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
         let mut info = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
             ..Default::default()
@@ -164,7 +147,10 @@ pub fn work_area_at(x: i32, y: i32) -> Option<WorkArea> {
         let (mut dpi_x, mut dpi_y) = (0, 0);
         let scale = match GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) {
             Ok(()) if dpi_x > 0 => dpi_x as f32 / BASE_DPI,
-            _ => 1.,
+            _ => window
+                .map(|handle| GetDpiForWindow(hwnd(handle)))
+                .filter(|dpi| *dpi > 0)
+                .map_or(1., |dpi| dpi as f32 / BASE_DPI),
         };
         let RECT {
             left,
