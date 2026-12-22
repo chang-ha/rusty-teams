@@ -2851,7 +2851,7 @@ mod tests {
                 assert!(state.pending_link.is_none());
                 assert_eq!(
                     notice_text(state),
-                    Some("This link does not open a Teams message")
+                    Some(app_base::ui_locale::tr("conversation.notice.link_unreadable").as_str())
                 );
             })
         });
@@ -2930,7 +2930,10 @@ mod tests {
                 state.open_pending_link(cx);
                 assert!(state.pending_link.is_none());
                 assert_eq!(state.pending_jump, None);
-                assert_eq!(notice_text(state), Some("Could not find that message"));
+                assert_eq!(
+                    notice_text(state),
+                    Some(app_base::ui_locale::tr("conversation.notice.message_not_found").as_str())
+                );
             })
         });
     }
@@ -2951,7 +2954,36 @@ mod tests {
         cx.update(|cx| {
             let state = app.read(cx);
             assert!(state.pending_link.is_none());
-            assert_eq!(notice_text(state), Some("Could not find that message"));
+            assert_eq!(
+                notice_text(state),
+                Some(app_base::ui_locale::tr("conversation.notice.message_not_found").as_str())
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_link_gives_up_after_the_first_sync_without_its_channel(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let app = cx.update(|cx| cx.new(|_| AppState::new(store.clone(), Mode::default())));
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                let link = "https://teams.microsoft.com/l/channel/19%3Ach%40thread.tacv2/General";
+                assert!(state.open_teams_link(link, cx));
+                assert!(state.pending_link.is_some());
+                assert_eq!(notice_text(state), None);
+                state.last_sync = Some(chrono::Utc::now());
+                state.open_pending_link(cx);
+                assert!(state.pending_link.is_none());
+                assert_eq!(state.selection, None);
+                assert_eq!(
+                    notice_text(state),
+                    Some(
+                        app_base::ui_locale::tr("conversation.notice.conversation_not_found")
+                            .as_str()
+                    )
+                );
+            })
         });
     }
 

@@ -1628,6 +1628,10 @@ conversation:
     folder_not_created: Cartella non creata
     large_images: "Le immagini di grandi dimensioni vengono caricate come file - controlla la bozza e premi Invia"
     link_copied: Link copiato
+    link_unreadable: Questo link non apre un messaggio di Teams
+    link_other_org: "Il messaggio è in %{name}. Passa a %{name} e apri di nuovo il link"
+    conversation_not_found: "Impossibile trovare la chat o il canale"
+    conversation_other_org: "La conversazione è in %{name}. Passa a %{name} e apri di nuovo il link"
     load_message_failed: "Impossibile caricare il messaggio: %{error}"
     load_messages_failed: "Impossibile caricare i messaggi: %{error}"
     load_post_failed: "Impossibile caricare il post: %{error}"

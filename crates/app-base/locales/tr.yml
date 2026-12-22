@@ -1628,6 +1628,10 @@ conversation:
     folder_not_created: Klasör oluşturulmadı
     large_images: Büyük resimler dosya olarak yüklenir - taslağı kontrol edip Gönder'e basın
     link_copied: Bağlantı kopyalandı
+    link_unreadable: Bu bağlantı bir Teams iletisi açmaz
+    link_other_org: "Bu ileti %{name} içinde. %{name} kuruluşuna geçin ve bağlantıyı yeniden açın"
+    conversation_not_found: "Sohbet veya kanal bulunamadı"
+    conversation_other_org: "Bu konuşma %{name} içinde. %{name} kuruluşuna geçin ve bağlantıyı yeniden açın"
     load_message_failed: "İleti yüklenemedi: %{error}"
     load_messages_failed: "İletiler yüklenemedi: %{error}"
     load_post_failed: "Gönderi yüklenemedi: %{error}"

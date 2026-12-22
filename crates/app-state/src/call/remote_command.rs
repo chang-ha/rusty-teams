@@ -29,9 +29,6 @@ const OPEN_LINK_COMMAND: &str = "open-link ";
 /// How long a Teams link waits for its conversation to sync, or a new-chat link for the app to be
 /// ready, before it is dropped.
 const LINK_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
-const LINK_UNREADABLE_NOTICE: &str = "This link does not open a Teams message";
-const LINK_NOT_FOUND_NOTICE: &str = "Could not find that message";
-const CONVERSATION_NOT_FOUND_NOTICE: &str = "Could not find that chat or channel";
 const NEW_CHAT_LINK_FAILED_NOTICE: &str = "Could not open that new chat link";
 const DEFAULT_DEVICE: &str = "default";
 
@@ -122,7 +119,7 @@ pub struct PendingLink {
 /// another org of the account, the notice says to switch there.
 fn link_failure_notice(target: Option<&TeamsLink>, orgs: &Orgs) -> String {
     let Some(target) = target else {
-        return LINK_UNREADABLE_NOTICE.to_owned();
+        return app_base::ui_locale::tr("conversation.notice.link_unreadable");
     };
     if let TeamsLink::NewChat { .. } = target {
         return NEW_CHAT_LINK_FAILED_NOTICE.to_owned();
@@ -134,13 +131,16 @@ fn link_failure_notice(target: Option<&TeamsLink>, orgs: &Orgs) -> String {
             .find(|org| org.id.eq_ignore_ascii_case(tenant_id) && !orgs.is_active(org))
     });
     match (other_org, message) {
-        (Some(org), _) => format!(
-            "That {what} is in {name}. Switch to {name} and open the link again",
-            what = if message { "message" } else { "conversation" },
-            name = org.name
+        (Some(org), true) => app_base::ui_locale::tr_with(
+            "conversation.notice.link_other_org",
+            &[("name", org.name.as_str())],
         ),
-        (None, true) => LINK_NOT_FOUND_NOTICE.to_owned(),
-        (None, false) => CONVERSATION_NOT_FOUND_NOTICE.to_owned(),
+        (Some(org), false) => app_base::ui_locale::tr_with(
+            "conversation.notice.conversation_other_org",
+            &[("name", org.name.as_str())],
+        ),
+        (None, true) => app_base::ui_locale::tr("conversation.notice.message_not_found"),
+        (None, false) => app_base::ui_locale::tr("conversation.notice.conversation_not_found"),
     }
 }
 
@@ -250,6 +250,8 @@ impl AppState {
     /// Opens the pending link once its conversation is in the sidebar, a new-chat link once the app is
     /// ready to look up its people. A link that waited longer than
     /// `LINK_WAIT` is dropped, so a late sync never pulls the user away from what they opened since.
+    /// After the first finished sync a missing conversation is given up at once: one the account does
+    /// not have never arrives.
     /// A channel reply that is not in the cache opens at its root post: the post fetch loads root posts
     /// by id, not replies.
     pub fn open_pending_link(&mut self, cx: &mut Context<Self>) {
@@ -285,6 +287,9 @@ impl AppState {
             &self.sidebar,
             pending.target.conversation_id().unwrap_or_default(),
         ) else {
+            if self.last_sync.is_some() {
+                self.drop_pending_link(cx);
+            }
             return;
         };
         let Some(PendingLink { target, .. }) = self.pending_link.take() else {
@@ -407,12 +412,10 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use app_base::orgs::{Org, Orgs};
+    use app_base::ui_locale::{tr, tr_with};
     use teams_core::{MessageLinkTarget, TeamsLink};
 
-    use super::{
-        CONVERSATION_NOT_FOUND_NOTICE, LINK_NOT_FOUND_NOTICE, LINK_UNREADABLE_NOTICE,
-        RemoteCommand, link_failure_notice,
-    };
+    use super::{RemoteCommand, link_failure_notice};
 
     #[test]
     fn commands_survive_the_trip_through_the_pipe() {
@@ -484,11 +487,14 @@ mod tests {
     fn a_chat_or_channel_link_names_what_it_could_not_find() {
         assert_eq!(
             link_failure_notice(Some(&channel(None)), &orgs(None)),
-            CONVERSATION_NOT_FOUND_NOTICE
+            tr("conversation.notice.conversation_not_found")
         );
         assert_eq!(
             link_failure_notice(Some(&channel(Some(GUEST))), &orgs(None)),
-            "That conversation is in Fabrikam. Switch to Fabrikam and open the link again"
+            tr_with(
+                "conversation.notice.conversation_other_org",
+                &[("name", "Fabrikam")]
+            )
         );
     }
 
@@ -509,7 +515,7 @@ mod tests {
     fn an_unreadable_link_says_so() {
         assert_eq!(
             link_failure_notice(None, &orgs(None)),
-            LINK_UNREADABLE_NOTICE
+            tr("conversation.notice.link_unreadable")
         );
     }
 
@@ -520,13 +526,13 @@ mod tests {
         for tenant_id in [None, Some(HOME), Some("cccc-03")] {
             assert_eq!(
                 link_failure_notice(Some(&target(tenant_id)), &orgs(None)),
-                LINK_NOT_FOUND_NOTICE,
+                tr("conversation.notice.message_not_found"),
                 "{tenant_id:?}"
             );
         }
         assert_eq!(
             link_failure_notice(Some(&target(Some(GUEST))), &orgs(Some(GUEST))),
-            LINK_NOT_FOUND_NOTICE
+            tr("conversation.notice.message_not_found")
         );
     }
 
@@ -534,11 +540,14 @@ mod tests {
     fn a_link_into_another_org_of_the_account_names_it() {
         assert_eq!(
             link_failure_notice(Some(&target(Some("BBBB-02"))), &orgs(None)),
-            "That message is in Fabrikam. Switch to Fabrikam and open the link again"
+            tr_with(
+                "conversation.notice.link_other_org",
+                &[("name", "Fabrikam")]
+            )
         );
         assert_eq!(
             link_failure_notice(Some(&target(Some(HOME))), &orgs(Some(GUEST))),
-            "That message is in Contoso. Switch to Contoso and open the link again"
+            tr_with("conversation.notice.link_other_org", &[("name", "Contoso")])
         );
     }
 }
