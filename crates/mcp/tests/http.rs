@@ -1,5 +1,5 @@
 use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -44,6 +44,7 @@ const PIXEL_PNG: [u8; 67] = [
 
 struct FakeSource {
     store: Arc<Store>,
+    refreshed: Arc<Mutex<Vec<String>>>,
 }
 
 impl TeamsSource for FakeSource {
@@ -173,7 +174,8 @@ impl TeamsSource for FakeSource {
         markdown.to_owned()
     }
 
-    fn refresh_recent(&self, _conversation_ids: Vec<String>) -> SourceFuture<'_, ()> {
+    fn refresh_recent(&self, conversation_ids: Vec<String>) -> SourceFuture<'_, ()> {
+        self.refreshed.lock().unwrap().extend(conversation_ids);
         Box::pin(async { Ok(()) })
     }
 
@@ -252,6 +254,7 @@ impl TeamsSource for FakeSource {
 
 struct Harness {
     store: Arc<Store>,
+    refreshed: Arc<Mutex<Vec<String>>>,
     hub: Arc<AgentHub>,
     server: ServerHandle,
 }
@@ -279,17 +282,24 @@ impl Harness {
         };
         let (ui, _receiver) = tokio::sync::mpsc::unbounded_channel();
         let hub = AgentHub::new(store.clone(), policy, ui);
+        let refreshed = Arc::default();
         let server = mcp::start(
             hub.clone(),
             Arc::new(FakeSource {
                 store: store.clone(),
+                refreshed: Arc::clone(&refreshed),
             }),
             0,
             TOKEN.to_owned(),
         )
         .await
         .unwrap();
-        Harness { store, hub, server }
+        Harness {
+            store,
+            refreshed,
+            hub,
+            server,
+        }
     }
 
     fn url(&self) -> String {
@@ -973,7 +983,10 @@ async fn a_second_server_on_the_same_port_reports_it_clearly() {
     let hub = AgentHub::new(store.clone(), AgentPolicy::default(), ui);
     let result = mcp::start(
         hub,
-        Arc::new(FakeSource { store }),
+        Arc::new(FakeSource {
+            store,
+            refreshed: Arc::default(),
+        }),
         harness.server.addr.port(),
         TOKEN.to_owned(),
     )
@@ -1267,6 +1280,38 @@ async fn get_image_refuses_foreign_hidden_and_unknown_targets() {
 
 fn since_start_of_seed() -> Value {
     json!("2026-10-06T00:00:00Z")
+}
+
+/// The seeded channel lists its last message at minute 6, before the reply cached at minute 9.
+#[tokio::test]
+async fn recent_messages_ask_for_a_channel_whose_listed_time_misses_replies() {
+    let harness = Harness::start(true).await;
+    let client = harness.client().await;
+    for since in ["2026-10-06T00:00:00Z", "2026-10-06T09:07:00Z"] {
+        let (is_error, body) = call(&client, "recent_messages", json!({"since": since})).await;
+        assert!(!is_error, "{body}");
+    }
+    let asked = harness.refreshed.lock().unwrap().clone();
+    assert_eq!(
+        asked.iter().filter(|id| *id == CHANNEL).count(),
+        1,
+        "asked once, then remembered: {asked:?}"
+    );
+}
+
+#[tokio::test]
+async fn recent_messages_ask_for_a_channel_active_only_before_since() {
+    let harness = Harness::start(true).await;
+    let client = harness.client().await;
+    let (is_error, body) = call(
+        &client,
+        "recent_messages",
+        json!({"since": "2026-10-06T09:07:00Z"}),
+    )
+    .await;
+    assert!(!is_error, "{body}");
+    let asked = harness.refreshed.lock().unwrap().clone();
+    assert_eq!(asked, [CHANNEL]);
 }
 
 #[tokio::test]

@@ -1110,31 +1110,37 @@ impl TeamsTools {
         self.source.store().map_err(failure)
     }
 
+    /// Conversations whose list time is newer than the cache come first. A channel is asked even
+    /// without that sign: its list time can stay at an older post when a newer reply arrived.
     async fn refresh_stale(
         &self,
         store: &Store,
         candidates: &[RecentCandidate],
         since: DateTime<Utc>,
     ) {
-        let mut stale: Vec<(DateTime<Utc>, String)> = candidates
+        let mut stale: Vec<(bool, DateTime<Utc>, String)> = candidates
             .iter()
             .filter_map(|candidate| {
-                let last_message_at = candidate.last_message_at.filter(|time| *time > since)?;
+                let last_message_at = candidate.last_message_at?;
                 let newest_stored = store
                     .messages(&candidate.conversation_id, None, 1)
                     .ok()?
                     .first()
                     .map(|message| message.created_at);
-                newest_stored
-                    .is_none_or(|stored| last_message_at > stored)
-                    .then(|| (last_message_at, candidate.conversation_id.clone()))
+                let behind = last_message_at > since
+                    && newest_stored.is_none_or(|stored| last_message_at > stored);
+                (behind || candidate.kind == ConversationKind::Channel)
+                    .then(|| (behind, last_message_at, candidate.conversation_id.clone()))
             })
             .collect();
-        stale.sort_by(|left, right| right.0.cmp(&left.0));
+        stale.sort_by_key(|(behind, last_message_at, _)| {
+            std::cmp::Reverse((*behind, *last_message_at))
+        });
         let claimed: Vec<(DateTime<Utc>, String)> = {
             let mut refreshed = lock(&self.refreshed);
             stale
                 .into_iter()
+                .map(|(_, last_message_at, conversation_id)| (last_message_at, conversation_id))
                 .filter(|(last_message_at, conversation_id)| {
                     let current =
                         refreshed
