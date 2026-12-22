@@ -698,6 +698,14 @@ impl Draft {
             .collect();
         (cursor, images)
     }
+    /// `text` as plain lines below the last line; what the draft held stays as it was. Returns the
+    /// offset after it.
+    pub fn append_plain(&mut self, text: &str) -> usize {
+        let end = self.text.len();
+        let mut lines = vec![DraftLine::text("")];
+        lines.extend(Draft::plain(text).slice(0..usize::MAX));
+        self.insert_lines(end..end, &lines)
+    }
     /// Leading and trailing blank lines and spaces dropped.
     pub fn trimmed(&self) -> Draft {
         let mut lines = self.slice(0..self.text.len());

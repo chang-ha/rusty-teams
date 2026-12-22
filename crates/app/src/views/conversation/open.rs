@@ -22,6 +22,9 @@ use std::time::{Duration, Instant};
 use store::MessageRecord;
 use teams_core::{AdaptiveCard, JumpPlan, LinkPreview, WindowDirection, is_notes_chat};
 
+const LINK_TEXT_NOT_ADDED_NOTICE: &str =
+    "The link's text was not added because you are editing a message";
+
 impl ConversationView {
     pub(super) fn open(
         &mut self,
@@ -118,6 +121,12 @@ impl ConversationView {
         self.composer.update(cx, |composer, cx| {
             composer.set_conversation(&conversation_id, window, cx);
         });
+        let link_text = self
+            .app
+            .update(cx, |state, _| state.pending_composer_text.take());
+        if let Some(text) = link_text.filter(|_| !conversation_id.is_empty()) {
+            self.add_link_text(&text, window, cx);
+        }
         self.sync_reply_composer(window, cx);
         if self.in_feed() {
             window.focus(&self.focus_handle, cx);
@@ -172,9 +181,37 @@ impl ConversationView {
             self.draft
                 .update(cx, |draft, cx| draft.set_chips(chips, cx));
         }
+        let (topic, link_text) = self.app.update(cx, |state, _| {
+            (
+                state.new_chat_topic.take(),
+                state.pending_composer_text.take(),
+            )
+        });
+        if let Some(topic) = topic {
+            self.draft
+                .update(cx, |draft, cx| draft.set_group_name(&topic, window, cx));
+        }
+        // The composer may still belong to the 1:1 of the chips the draft had before; it follows
+        // the new chips first, or the link's text would be saved as that other chat's draft.
+        self.on_draft_changed(window, cx);
+        if let Some(text) = link_text {
+            self.add_link_text(&text, window, cx);
+        }
         self.draft
             .update(cx, |draft, cx| draft.focus_query(window, cx));
         cx.notify();
+    }
+    /// A link's text for the composer; while the user edits a sent message it stays out, and the
+    /// user is told.
+    fn add_link_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let added = self
+            .composer
+            .update(cx, |composer, cx| composer.add_link_text(text, window, cx));
+        if !added {
+            self.app.update(cx, |state, cx| {
+                state.raise_notice(LINK_TEXT_NOT_ADDED_NOTICE.to_owned(), None, cx)
+            });
+        }
     }
     pub(super) fn leave_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.draft_active = false;
@@ -511,11 +548,18 @@ impl ConversationView {
             }
             Ok(Ok(Some(_))) => self.rebuild(true, cx),
             failure => {
-                if let Ok(Err(error)) = &failure {
-                    self.notice = Some(crate::i18n::tr_with(
-                        "conversation.notice.load_post_failed",
-                        &[("error", &short_error(error))],
-                    ));
+                match &failure {
+                    Ok(Err(error)) => {
+                        self.notice = Some(crate::i18n::tr_with(
+                            "conversation.notice.load_post_failed",
+                            &[("error", &short_error(error))],
+                        ))
+                    }
+                    // The post came back empty, e.g. deleted: say so, as a chat jump does.
+                    Ok(Ok(None)) => {
+                        self.notice = Some(crate::i18n::tr("conversation.notice.message_not_found"))
+                    }
+                    _ => {}
                 }
                 if still_waiting {
                     self.back_to_threads(cx);

@@ -496,13 +496,17 @@ impl AppState {
         let _ = self.store.remove_chats(&[chat_id.to_owned()]);
         self.reload_sidebar(cx);
         if was_selected {
+            // The user hid, left or cleared the open chat: that moves them on, as a click does.
+            self.cancel_teams_link();
             self.leave_removed_selection(next, cx);
         }
     }
 
+    /// The open chat is gone: the next chat opens. A sync removes chats on its own, so this leaves a
+    /// waiting Teams link alone; a user action that removed the chat cancels it first.
     pub(crate) fn leave_removed_selection(&mut self, next: Option<String>, cx: &mut Context<Self>) {
         match next {
-            Some(next_id) => self.select(self.list_selection(next_id), cx),
+            Some(next_id) => self.show_selection(self.list_selection(next_id), cx),
             None => {
                 self.selection = None;
                 self.keep_unread = None;

@@ -1281,7 +1281,7 @@ impl Composer {
     }
 
     /// The draft, or the plain input text while a change is still on its way to the draft.
-    fn current_draft(&self, cx: &App) -> Draft {
+    pub(crate) fn current_draft(&self, cx: &App) -> Draft {
         let value = self.input.read(cx).value();
         if self.draft.text() == value.as_ref() {
             self.draft.clone()
@@ -1503,6 +1503,41 @@ impl Composer {
         self.update_mention(cx);
         self.update_link_preview(cx);
         cx.notify();
+    }
+
+    /// `text` exactly as given: markdown characters stay characters, as Teams prefills a link's text.
+    pub fn set_plain_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let draft = Draft::plain(text);
+        let content = InputContent::new(draft.text().to_owned());
+        self.load_draft(draft, content, window, cx);
+        self.mention_inputs.clear();
+        self.update_emoji(cx);
+        self.update_mention(cx);
+        self.update_link_preview(cx);
+        cx.notify();
+    }
+
+    /// A link's text: an empty composer takes it as it is; after text the user already has, it goes
+    /// on a line of its own, so nothing typed or saved is lost. `false` while the user edits a sent
+    /// message: the text would become part of that message, so it is left out.
+    pub fn add_link_text(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.editing.is_some() {
+            return false;
+        }
+        if self.current_draft(cx).text().trim().is_empty() {
+            self.set_plain_text(text, window, cx);
+            return true;
+        }
+        let cursor = self.draft.append_plain(text);
+        self.commit(Some(cursor), window, cx);
+        self.update_link_preview(cx);
+        cx.notify();
+        true
     }
 
     pub fn unsent(&self, cx: &App) -> Option<Outgoing> {

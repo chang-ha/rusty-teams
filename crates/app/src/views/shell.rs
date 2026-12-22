@@ -128,6 +128,9 @@ fn copy_link(url: &str, cx: &mut App) {
 }
 
 fn open_link(url: &str, cx: &mut App) {
+    if crate::open_teams_link_in_app(url, cx) {
+        return;
+    }
     if let Some(handle) = cx.try_global::<crate::app_state::AppHandle>() {
         let text = opening_link_text(url);
         let browser = crate::external_browser::load(&handle.0.read(cx).store);
@@ -466,6 +469,7 @@ impl AppShell {
                     } => {
                         if !this.open_message(conversation_id, message_id, cx)
                             && let Some(link) = link
+                            && !crate::open_teams_link_in_app(link, cx)
                         {
                             app_base::open_link::open_url(cx, link);
                         }
@@ -841,9 +845,16 @@ impl AppShell {
         };
         self.update = UpdateStatus::Installing;
         cx.notify();
+        let open_link = self
+            .state
+            .read(cx)
+            .pending_link_to_keep()
+            .map(str::to_owned);
         cx.spawn(async move |this, cx| {
             let result = cx
-                .background_spawn(async move { updater::install_and_relaunch(&paths) })
+                .background_spawn(async move {
+                    updater::install_and_relaunch(&paths, open_link.as_deref())
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 match result {
@@ -997,6 +1008,8 @@ impl AppShell {
     }
 
     fn apply_open_target(&mut self, cx: &mut Context<Self>) {
+        self.state
+            .update(cx, |state, cx| state.open_pending_link(cx));
         let Some(target) = &self.open_target else {
             return;
         };
@@ -1016,8 +1029,9 @@ impl AppShell {
         };
         if let Some(selection) = selection {
             self.open_target = None;
+            // The app's own start target: a link carried into this start keeps waiting.
             self.state
-                .update(cx, |state, cx| state.select(selection, cx));
+                .update(cx, |state, cx| state.show_selection(selection, cx));
         }
     }
 

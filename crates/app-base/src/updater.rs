@@ -202,12 +202,19 @@ pub fn current_paths() -> Option<UpdatePaths> {
         .map(|exe| UpdatePaths::beside(&exe))
 }
 
-pub fn install_and_relaunch(paths: &UpdatePaths) -> Result<(), String> {
+/// `open_link` is a Teams link still waiting for its conversation or the app; the new version opens it.
+pub fn install_and_relaunch(paths: &UpdatePaths, open_link: Option<&str>) -> Result<(), String> {
     crate::release_signature::verify_file(&paths.update_exe)?;
     let files = RealFileSystem;
     let completed = apply_plan(&files, &swap_plan(paths))?;
+    // A message link still waiting for its chat opens in the new version.
+    let mut arguments = crate::start_flags::current_restart_arguments();
+    if let Some(link) = open_link {
+        arguments.push(crate::orgs::OPEN_LINK_FLAG.into());
+        arguments.push(link.into());
+    }
     match Command::new(&paths.exe)
-        .args(crate::start_flags::current_restart_arguments())
+        .args(arguments)
         .env(RELAUNCH_ENV, std::process::id().to_string())
         .spawn()
     {
@@ -410,7 +417,7 @@ mod tests {
         fs::write(&paths.update_exe, "#!/bin/sh\nexit 0\n").unwrap();
         fs::set_permissions(&paths.update_exe, fs::Permissions::from_mode(0o755)).unwrap();
         assert!(check(&paths));
-        install_and_relaunch(&paths).unwrap();
+        install_and_relaunch(&paths, None).unwrap();
         assert_eq!(
             fs::read_to_string(&paths.exe).unwrap(),
             "#!/bin/sh\nexit 0\n"

@@ -39,6 +39,8 @@ mod absence;
 mod appear_tracker;
 mod header;
 mod jump;
+#[cfg(test)]
+mod link_tests;
 mod notes_space;
 mod open;
 mod paging;

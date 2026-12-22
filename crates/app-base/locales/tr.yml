@@ -639,6 +639,7 @@ calls:
     moving_main: Ana toplantıya geri taşınıyorsunuz
     moving_room: "Şu odaya taşınıyorsunuz: %{room}"
     service_unreachable: Teams arama hizmetine ulaşılamadı. Bağlantınızı kontrol edip yeniden deneyin.
+    sign_in_needed: "Aramaları ve toplantıları kullanabilmeniz için Microsoft yeniden oturum açmanızı istiyor."
     captions_no_chat: Bu aramada altyazılar ve kayıt için sohbet yok
     mic_default_fallback: Seçilen mikrofon ses paylaşılırken yakalanamadı, varsayılan mikrofon kullanılıyor
     mic_unavailable_sharing: Ses paylaşılırken mikrofon yakalanamadı, diğerleri sizi duyamıyor
@@ -1627,6 +1628,10 @@ conversation:
     folder_not_created: Klasör oluşturulmadı
     large_images: Büyük resimler dosya olarak yüklenir - taslağı kontrol edip Gönder'e basın
     link_copied: Bağlantı kopyalandı
+    link_unreadable: Bu bağlantı bir Teams iletisi açmaz
+    link_other_org: "Bu ileti %{name} içinde. %{name} kuruluşuna geçin ve bağlantıyı yeniden açın"
+    conversation_not_found: "Sohbet veya kanal bulunamadı"
+    conversation_other_org: "Bu konuşma %{name} içinde. %{name} kuruluşuna geçin ve bağlantıyı yeniden açın"
     load_message_failed: "İleti yüklenemedi: %{error}"
     load_messages_failed: "İletiler yüklenemedi: %{error}"
     load_post_failed: "Gönderi yüklenemedi: %{error}"

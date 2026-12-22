@@ -190,6 +190,10 @@ pub struct AppState {
     pub(crate) pictures_in_flight: HashSet<String>,
     /// A resend of the outbox runs: a second Engine or PersonalSession event would send its rows again.
     pub(crate) outbox_resending: bool,
+    /// Text a link asked for in the composer of the chat it opens (`message=`); taken by the view.
+    pub pending_composer_text: Option<String>,
+    /// Group name a new-chat link asked for (`topicName=`); taken by the new chat draft.
+    pub new_chat_topic: Option<String>,
     pub connection: ConnectionState,
     pub browser_sign_in: BrowserSignInState,
     pub sign_in_host: Option<String>,
@@ -207,6 +211,8 @@ pub struct AppState {
     pub org_unread: HashMap<String, HashSet<String>>,
     /// Tenant ids of the other orgs that refuse to renew their session until the user signs in.
     pub org_sign_in: HashSet<String>,
+    /// Tenant ids of guest orgs that removed the account; a later org list leaves them out.
+    pub gone_orgs: HashSet<String>,
     /// Whether the window shows this state's org. The others stay loaded behind it.
     pub shown: bool,
     /// Opens the account's guest orgs once the home org signed in; only the home org's state has it.
@@ -214,6 +220,13 @@ pub struct AppState {
     /// Another loaded org holds the call: one call at a time across orgs, like Teams.
     pub call_elsewhere: bool,
     pub pending_jump: Option<MessageJump>,
+    /// A Teams link waiting until a sync brings its conversation into the sidebar, or until the app
+    /// can look up a new-chat link's people.
+    pub pending_link: Option<crate::call::remote_command::PendingLink>,
+    /// Counts the Teams links opened; an older link still resolving gives way to a newer one.
+    pub link_generation: u64,
+    /// The generation of the new-chat link whose people are being looked up, if one is.
+    pub(crate) link_lookup: Option<u64>,
     pub cards: CardState,
     pub task_dialog: Option<TaskDialogState>,
     pub bot_apps: HashMap<String, Vec<ChatApp>>,
@@ -467,6 +480,8 @@ impl AppState {
             new_chat_people: Vec::new(),
             pictures_in_flight: HashSet::new(),
             outbox_resending: false,
+            pending_composer_text: None,
+            new_chat_topic: None,
             connection: if mode.demo {
                 ConnectionState::Online
             } else {
@@ -485,10 +500,14 @@ impl AppState {
             orgs: app_base::orgs::Orgs::default(),
             org_unread: HashMap::new(),
             org_sign_in: HashSet::new(),
+            gone_orgs: HashSet::new(),
             shown: true,
             org_opener: None,
             call_elsewhere: false,
             pending_jump: None,
+            pending_link: None,
+            link_generation: 0,
+            link_lookup: None,
             cards: CardState::default(),
             task_dialog: None,
             bot_apps: HashMap::new(),
@@ -892,6 +911,24 @@ impl AppState {
             }
         })
         .detach();
+    }
+
+    /// What a new-chat link's lookups found, kept for the next link and the avatars of those people.
+    pub(crate) fn remember_addresses(
+        &mut self,
+        found: &[(String, Option<AddressPerson>)],
+        cx: &mut Context<Self>,
+    ) {
+        let ids = found
+            .iter()
+            .map(|(address, person)| {
+                (
+                    address.clone(),
+                    person.as_ref().map(|person| person.user_id.clone()),
+                )
+            })
+            .collect();
+        self.apply_address_ids(ids, cx);
     }
 
     /// Stores what the lookups found; an address with no user id is asked for again later.
@@ -1309,13 +1346,31 @@ impl AppState {
         }
     }
 
+    /// The user opens a message; like `select`, a Teams link still on its way gives way to it.
     pub fn jump_to_message(
         &mut self,
         selection: Selection,
         message_id: String,
         cx: &mut Context<Self>,
     ) {
-        self.jump_to(
+        self.cancel_teams_link();
+        self.show_message(selection, message_id, cx);
+    }
+
+    /// The user jumps to a message; like `select`, a Teams link still on its way gives way to it.
+    pub fn jump_to(&mut self, jump: MessageJump, cx: &mut Context<Self>) {
+        self.cancel_teams_link();
+        self.show_jump(jump, cx);
+    }
+
+    /// `jump_to_message` without touching a Teams link: what a message link opens itself.
+    pub(crate) fn show_message(
+        &mut self,
+        selection: Selection,
+        message_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_jump(
             MessageJump {
                 selection,
                 message_id,
@@ -1325,7 +1380,7 @@ impl AppState {
         );
     }
 
-    pub fn jump_to(&mut self, jump: MessageJump, cx: &mut Context<Self>) {
+    fn show_jump(&mut self, jump: MessageJump, cx: &mut Context<Self>) {
         let selection = jump.selection.clone();
         self.pending_jump = Some(jump);
         if self.selection.as_ref() == Some(&selection) {
@@ -1335,7 +1390,7 @@ impl AppState {
             }
             cx.emit(AppEvent::Jump);
         } else {
-            self.select(selection, cx);
+            self.show_selection(selection, cx);
         }
     }
 
@@ -1838,7 +1893,14 @@ impl AppState {
         }
     }
 
+    /// The user starts a new chat: a Teams link still on its way gives way to it.
     pub fn start_new_chat(&mut self, cx: &mut Context<Self>) {
+        self.cancel_teams_link();
+        self.open_new_chat_draft(cx);
+    }
+
+    /// The new chat draft, without touching a Teams link: what a new-chat link opens itself.
+    pub(crate) fn open_new_chat_draft(&mut self, cx: &mut Context<Self>) {
         self.quick_view = None;
         self.new_chat = true;
         cx.emit(AppEvent::Selection);
@@ -1854,7 +1916,16 @@ impl AppState {
         cx.notify();
     }
 
+    /// The user opens a conversation: a Teams link still waiting for its chat, or still looking up
+    /// its people, must not pull them away afterwards.
     pub fn select(&mut self, selection: Selection, cx: &mut Context<Self>) {
+        self.cancel_teams_link();
+        self.show_selection(selection, cx);
+    }
+
+    /// Opens a conversation without touching a Teams link: what a link opens itself, and what the
+    /// app opens on its own at start.
+    pub fn show_selection(&mut self, selection: Selection, cx: &mut Context<Self>) {
         self.cancel_prejoin(cx);
         self.call_end = None;
         let was_drafting = std::mem::take(&mut self.new_chat);
@@ -2166,6 +2237,7 @@ impl AppState {
             BackendEvent::GuestOrgRefused(tenant_id) => {
                 self.leave_refused_guest_org(&tenant_id, cx)
             }
+            BackendEvent::OrgGone(org_id) => self.org_gone(&org_id, cx),
             BackendEvent::OrgSignIn { org_id, needed } => {
                 let changed = if needed {
                     self.org_sign_in.insert(org_id)
@@ -2452,7 +2524,9 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Instant;
 
-    use super::{AppEvent, AppState, Mode, Selection, chat_title, selection_for, selection_title};
+    use super::{
+        AppEvent, AppHandle, AppState, Mode, Selection, chat_title, selection_for, selection_title,
+    };
     use crate::backend::BackendEvent;
     use crate::data::Person;
     use store::Sidebar;
@@ -2733,6 +2807,212 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_message_link_waits_for_its_chat_then_jumps(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let app = cx.update(|cx| cx.new(|_| AppState::new(store.clone(), Mode::default())));
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                assert!(
+                    state
+                        .open_teams_link("msteams:/l/message/19%3Aa%40thread.v2/1791368000000", cx)
+                );
+                assert!(state.pending_link.is_some());
+                assert_eq!(state.pending_jump, None);
+                state.sidebar.chats.push(chat("19:a@thread.v2", "A", false));
+                state.open_pending_link(cx);
+                assert!(state.pending_link.is_none());
+                assert_eq!(
+                    state
+                        .pending_jump
+                        .as_ref()
+                        .map(|jump| (jump.selection.conversation_id(), jump.message_id.as_str())),
+                    Some(("19:a@thread.v2", "1791368000000"))
+                );
+            })
+        });
+    }
+
+    fn notice_text(state: &AppState) -> Option<&str> {
+        state.notice.as_ref().map(|notice| notice.text.as_str())
+    }
+
+    #[gpui_kit::test]
+    fn an_unreadable_link_raises_a_notice(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let app = cx.update(|cx| cx.new(|_| AppState::new(store.clone(), Mode::default())));
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                state.run_remote_command(
+                    &crate::call::remote_command::RemoteCommand::OpenLink("hello".into()).encode(),
+                    cx,
+                );
+                assert!(state.pending_link.is_none());
+                assert_eq!(
+                    notice_text(state),
+                    Some(app_base::ui_locale::tr("conversation.notice.link_unreadable").as_str())
+                );
+            })
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_chat_link_waits_for_its_chat_then_opens_it(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let app = cx.update(|cx| cx.new(|_| AppState::new(store.clone(), Mode::default())));
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                assert!(state.open_teams_link(
+                    "https://teams.microsoft.com/l/chat/19%3Ab%40thread.v2/conversations",
+                    cx
+                ));
+                assert!(state.pending_link.is_some());
+                state.sidebar.chats.push(chat("19:b@thread.v2", "B", false));
+                state.open_pending_link(cx);
+                assert!(state.pending_link.is_none());
+                assert_eq!(
+                    state.selection,
+                    Some(Selection::Chat("19:b@thread.v2".into()))
+                );
+                assert_eq!(state.pending_jump, None);
+            })
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_link_that_is_not_a_teams_link_is_left_to_the_browser(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let app = cx.update(|cx| cx.new(|_| AppState::new(store.clone(), Mode::default())));
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                assert!(!state.open_teams_link("https://example.com/l/chat/19:b@thread.v2/x", cx));
+                assert!(state.pending_link.is_none());
+                assert_eq!(notice_text(state), None);
+            })
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_global_helper_opens_teams_links_only(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let app = cx.update(|cx| cx.new(|_| AppState::new(store.clone(), Mode::default())));
+        cx.update(|cx| {
+            cx.set_global(AppHandle(app.clone()));
+            assert!(crate::open_teams_link_in_app(
+                "msteams:/l/chat/19:c@thread.v2/conversations",
+                cx
+            ));
+            assert!(!crate::open_teams_link_in_app("https://example.com", cx));
+            assert!(app.read(cx).pending_link.is_some());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_link_whose_chat_never_syncs_expires_with_a_notice(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let app = cx.update(|cx| cx.new(|_| AppState::new(store.clone(), Mode::default())));
+        let link = "msteams:/l/message/19%3Aa%40thread.v2/1791368000000";
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                assert!(state.open_teams_link(link, cx));
+                assert_eq!(state.pending_link_to_keep(), Some(link));
+                assert_eq!(notice_text(state), None);
+                let pending = state.pending_link.as_mut().unwrap();
+                pending.since = std::time::Instant::now() - std::time::Duration::from_secs(61);
+                // An expired link is not carried into a restart either.
+                assert_eq!(state.pending_link_to_keep(), None);
+                state.sidebar.chats.push(chat("19:a@thread.v2", "A", false));
+                state.open_pending_link(cx);
+                assert!(state.pending_link.is_none());
+                assert_eq!(state.pending_jump, None);
+                assert_eq!(
+                    notice_text(state),
+                    Some(app_base::ui_locale::tr("conversation.notice.message_not_found").as_str())
+                );
+            })
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_pending_link_expires_without_a_sidebar_update(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let app = cx.update(|cx| cx.new(|_| AppState::new(store.clone(), Mode::default())));
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                state.open_teams_link("msteams:/l/message/19%3Aa%40thread.v2/1791368000000", cx)
+            })
+        });
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(61));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let state = app.read(cx);
+            assert!(state.pending_link.is_none());
+            assert_eq!(
+                notice_text(state),
+                Some(app_base::ui_locale::tr("conversation.notice.message_not_found").as_str())
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_link_gives_up_after_the_first_sync_without_its_channel(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let app = cx.update(|cx| cx.new(|_| AppState::new(store.clone(), Mode::default())));
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                let link = "https://teams.microsoft.com/l/channel/19%3Ach%40thread.tacv2/General";
+                assert!(state.open_teams_link(link, cx));
+                assert!(state.pending_link.is_some());
+                assert_eq!(notice_text(state), None);
+                state.last_sync = Some(chrono::Utc::now());
+                state.open_pending_link(cx);
+                assert!(state.pending_link.is_none());
+                assert_eq!(state.selection, None);
+                assert_eq!(
+                    notice_text(state),
+                    Some(
+                        app_base::ui_locale::tr("conversation.notice.conversation_not_found")
+                            .as_str()
+                    )
+                );
+            })
+        });
+    }
+
+    #[gpui_kit::test]
+    fn an_uncached_channel_reply_link_opens_at_its_root_post(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let app = cx.update(|cx| cx.new(|_| AppState::new(store.clone(), Mode::default())));
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                let mut sidebar = sidebar();
+                sidebar.teams[0].channels[0].id = "19:ch@thread.tacv2".into();
+                state.sidebar = sidebar;
+                assert!(state.open_teams_link(
+                    "https://teams.microsoft.com/l/message/19:ch@thread.tacv2/1791368000555?parentMessageId=1791368000000",
+                    cx,
+                ));
+                assert_eq!(
+                    state
+                        .pending_jump
+                        .as_ref()
+                        .map(|jump| (jump.selection.conversation_id(), jump.message_id.as_str())),
+                    Some(("19:ch@thread.tacv2", "1791368000000"))
+                );
+            })
+        });
+    }
+
+    #[gpui_kit::test]
     fn toggle_collapsed_ignores_pending_sections(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let store = Arc::new(Store::open_in_memory().unwrap());
@@ -2838,17 +3118,36 @@ mod tests {
 const ADDRESS_LOOKUP_GROUP: usize = 8;
 
 /// The user id of whoever has each address in the directory; `None` when nobody has it or the
-/// lookup failed. Only a person whose mail or sign-in name is the address counts.
+/// lookup failed.
 async fn lookup_addresses(
     engine: Arc<Engine>,
     addresses: Vec<String>,
 ) -> Vec<(String, Option<String>)> {
+    find_addresses(engine, addresses)
+        .await
+        .into_iter()
+        .map(|(address, person)| (address, person.map(|person| person.user_id)))
+        .collect()
+}
+
+/// Someone the directory has with an address.
+pub(crate) struct AddressPerson {
+    pub user_id: String,
+    pub display_name: Option<String>,
+}
+
+/// Whoever has each address in the directory, all looked up at once; `None` when nobody has it or
+/// the lookup failed. Only a person whose mail or sign-in name is the address counts.
+pub(crate) async fn find_addresses(
+    engine: Arc<Engine>,
+    addresses: Vec<String>,
+) -> Vec<(String, Option<AddressPerson>)> {
     let mut lookups = tokio::task::JoinSet::new();
     for address in addresses.clone() {
         let engine = engine.clone();
         lookups.spawn(async move {
             let users = engine.search_people(&address).await.unwrap_or_default();
-            let user_id = users
+            let person = users
                 .into_iter()
                 .find(|user| {
                     !user.id.is_empty()
@@ -2858,8 +3157,11 @@ async fn lookup_addresses(
                             &address,
                         )
                 })
-                .map(|user| user.id);
-            (address, user_id)
+                .map(|user| AddressPerson {
+                    user_id: user.id,
+                    display_name: user.display_name,
+                });
+            (address, person)
         });
     }
     let mut found = Vec::new();

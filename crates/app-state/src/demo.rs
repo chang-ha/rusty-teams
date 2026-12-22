@@ -49,6 +49,8 @@ const DEMO_CLIP_URL: &str = "https://eu-api.asm.skype.com/v1/objects/0-weu-d1-de
 const DEMO_CLIP_THUMBNAIL_KEY: &str =
     "https://eu-api.asm.skype.com/v1/objects/0-weu-d1-democlip/views/thumbnail";
 const PRIORITY_CHAT: &str = "demo-chat-priya";
+const LINKS_CHAT: &str = "19:demo-links@thread.v2";
+const LINKS_MESSAGE_ID: &str = "1700000000002";
 const BOT_CHAT: &str = "demo-chat-wiki-bot";
 const BOT_NAME: &str = "Wiki Bot";
 const ECHO_CHAT: &str = "demo-chat-echo";
@@ -250,6 +252,20 @@ fn demo_chats() -> Vec<DemoChat> {
     let group = |extra: &[(&str, &str)]| people(extra);
     vec![
         DemoChat {
+            id: LINKS_CHAT,
+            kind: "group",
+            title: "Link check",
+            members: group(&[(JONAS_ID, "Jonas Ortega"), (MARA_ID, "Mara Lindqvist")]),
+            time: at(0, 9, 12),
+            unread: false,
+            preview: Some((
+                MARA_ID,
+                "Mara Lindqvist",
+                "Link works. Opened it from the chat",
+            )),
+            deleted: false,
+        },
+        DemoChat {
             id: BOT_CHAT,
             kind: "oneOnOne",
             title: BOT_NAME,
@@ -381,9 +397,13 @@ fn demo_chats() -> Vec<DemoChat> {
             kind: "oneOnOne",
             title: "Priya Nair",
             members: people(&[(PRIYA_ID, "Priya Nair")]),
-            time: at(0, 10, 47),
+            time: at(0, 10, 50),
             unread: false,
-            preview: Some((PRIYA_ID, "Priya Nair", "Yes, here is the screenshot:")),
+            preview: Some((
+                PRIYA_ID,
+                "Priya Nair",
+                "Links for the review: the chat, the message, a new chat.",
+            )),
             deleted: false,
         },
         DemoChat {
@@ -481,7 +501,11 @@ fn demo_chats() -> Vec<DemoChat> {
             members: group(&[(MARA_ID, "Mara Lindqvist"), (LEA_ID, "Lea Schneider")]),
             time: at(2, 10, 0),
             unread: false,
-            preview: Some((MARA_ID, "Mara Lindqvist", "Thanks for the release!")),
+            preview: Some((
+                MARA_ID,
+                "Mara Lindqvist",
+                "Thanks for the release! \u{1F602}",
+            )),
             deleted: false,
         },
         DemoChat {
@@ -738,7 +762,7 @@ pub fn start_session(state: &Entity<AppState>, cx: &mut App) {
         seed_directory(state);
         seed_orgs(state);
         state.demo_live_meetings();
-        state.select(first_selection(), cx);
+        state.show_selection(first_selection(), cx);
     });
 }
 
@@ -1111,6 +1135,7 @@ pub fn seed(store: &Store) {
     let _ = store.upsert_messages(&allhands_messages());
     let _ = store.upsert_messages(&channel_messages());
     let _ = store.upsert_messages(&priority_messages());
+    let _ = store.upsert_messages(&links_messages());
     let _ = store.upsert_messages(&notes_messages());
     let _ = store.upsert_messages(&meeting_link_messages());
     let _ = store.upsert_messages(&standup_messages());
@@ -1987,6 +2012,62 @@ fn notes_messages() -> Vec<MessageRecord> {
         "[]",
         false,
     )]
+}
+
+/// A chat with a Teams-shaped id, so links to it parse, and the message in `PRIORITY_CHAT` that holds the links.
+fn links_messages() -> Vec<MessageRecord> {
+    let jonas = (JONAS_ID, "Jonas Ortega");
+    let mara = (MARA_ID, "Mara Lindqvist");
+    let chat_link = "https://teams.microsoft.com/l/chat/19%3Ademo-links%40thread.v2/conversations";
+    let message_link = format!(
+        "https://teams.microsoft.com/l/message/19%3Ademo-links%40thread.v2/{LINKS_MESSAGE_ID}?context=%7B%22contextType%22%3A%22chat%22%7D"
+    );
+    let new_chat_link =
+        "https://teams.microsoft.com/l/chat/0/0?users=jonas.ortega@example.com&amp;message=Hello";
+    vec![
+        message(
+            LINKS_CHAT,
+            "1700000000001",
+            None,
+            jonas,
+            at(0, 9, 5),
+            "<p>Can someone check that Teams links open in the app?</p>",
+            "[]",
+            false,
+        ),
+        message(
+            LINKS_CHAT,
+            LINKS_MESSAGE_ID,
+            None,
+            jonas,
+            at(0, 9, 8),
+            "<p>This is the message the link points at.</p>",
+            "[]",
+            false,
+        ),
+        message(
+            LINKS_CHAT,
+            "1700000000003",
+            None,
+            mara,
+            at(0, 9, 12),
+            "<p>Link works. Opened it from the chat</p>",
+            "[]",
+            false,
+        ),
+        message(
+            PRIORITY_CHAT,
+            "p3",
+            None,
+            (PRIYA_ID, "Priya Nair"),
+            at(0, 10, 50),
+            &format!(
+                "<p>Links for the review: <a href=\"{chat_link}\">the chat</a>, <a href=\"{message_link}\">the message</a>, <a href=\"{new_chat_link}\">a new chat</a>.</p>"
+            ),
+            "[]",
+            false,
+        ),
+    ]
 }
 
 fn priority_messages() -> Vec<MessageRecord> {
@@ -3462,5 +3543,54 @@ mod tests {
         assert!(chats.iter().any(|chat| chat.deleted));
         assert!(chats.iter().any(|chat| chat.title.len() > 40));
         assert!(chats.iter().filter(|chat| chat.unread).count() >= 3);
+    }
+
+    #[test]
+    fn the_demo_links_message_opens_chats_the_demo_holds() {
+        use teams_core::TeamsLink;
+        let store = Store::open_in_memory().unwrap();
+        seed(&store);
+        let record = store
+            .messages(PRIORITY_CHAT, None, 50)
+            .unwrap()
+            .into_iter()
+            .find(|record| record.body_html.contains("/l/chat/"))
+            .expect("the demo has a message with Teams links");
+        let html = record.body_html.replace("&amp;", "&");
+        let hrefs: Vec<&str> = html
+            .split("href=\"")
+            .skip(1)
+            .filter_map(|rest| rest.split('"').next())
+            .collect();
+        assert_eq!(hrefs.len(), 3);
+        let chat_ids: Vec<String> = demo_chats().iter().map(|chat| chat.id.to_owned()).collect();
+        match teams_core::parse_teams_link(hrefs[0]) {
+            Some(TeamsLink::Conversation {
+                conversation_id, ..
+            }) => {
+                assert!(chat_ids.contains(&conversation_id));
+            }
+            other => panic!("the chat link parsed to {other:?}"),
+        }
+        match teams_core::parse_teams_link(hrefs[1]) {
+            Some(TeamsLink::Message(target)) => {
+                assert!(chat_ids.contains(&target.conversation_id));
+                let found = store
+                    .messages_by_id(
+                        &target.conversation_id,
+                        std::slice::from_ref(&target.message_id),
+                    )
+                    .unwrap();
+                assert!(found.contains_key(&target.message_id));
+            }
+            other => panic!("the message link parsed to {other:?}"),
+        }
+        match teams_core::parse_teams_link(hrefs[2]) {
+            Some(TeamsLink::NewChat { users, message, .. }) => {
+                assert!(users.iter().all(|user| user_id_for_address(user).is_some()));
+                assert_eq!(message.as_deref(), Some("Hello"));
+            }
+            other => panic!("the new chat link parsed to {other:?}"),
+        }
     }
 }

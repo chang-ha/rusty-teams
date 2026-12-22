@@ -44,6 +44,7 @@ mod live_backoff;
 pub mod local_previews;
 pub mod manage_team;
 pub mod message_actions;
+mod new_chat_link;
 pub mod notice;
 pub mod notify;
 pub mod org_actions;
@@ -92,3 +93,4 @@ pub use app_base::{
     single_instance, stickers, support, theme, translation, updater, user_activity, zoom,
 };
 pub use app_ui_kit::render;
+pub use call::remote_command::open_teams_link_in_app;
