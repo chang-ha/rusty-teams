@@ -61,7 +61,6 @@ static PICTURES: &[(&str, &[u8])] = &[
     picture!("1f9d1-200d-1f9bc"),
     picture!("1f9d1-200d-1f9bd"),
     picture!("1f9d9"),
-    picture!("1f9f7"),
     picture!("23f3"),
 ];
 
