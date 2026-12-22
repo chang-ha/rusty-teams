@@ -1942,7 +1942,65 @@ fn rising_in(islands: Div, splash: &Splash, cx: &App) -> AnyElement {
 
 #[cfg(test)]
 mod opening_link_tests {
-    use super::opening_link_text;
+    use std::sync::Arc;
+
+    use app_ui_kit::render::hooks::open_link;
+    use gpui_kit::{AppContext as _, TestAppContext};
+    use store::{ChannelRecord, SidebarTeam, Store, TeamRecord};
+
+    use super::{install_globals, opening_link_text};
+    use crate::app_state::{AppState, Mode, Selection};
+    use crate::user_activity::UserInput;
+
+    #[gpui_kit::test]
+    fn a_clicked_channel_link_opens_in_the_app_and_any_other_link_in_the_browser(
+        cx: &mut TestAppContext,
+    ) {
+        const CHANNEL: &str = "19:ch@thread.tacv2";
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let app = cx.update(|cx| cx.new(|_| AppState::new(store, Mode::default())));
+        cx.update(|cx| {
+            app.update(cx, |state, _| {
+                state.sidebar.teams.push(SidebarTeam {
+                    rights: Default::default(),
+                    team: TeamRecord {
+                        id: "t".into(),
+                        name: "Team".into(),
+                    },
+                    channels: vec![ChannelRecord {
+                        id: CHANNEL.into(),
+                        team_id: "t".into(),
+                        name: "General".into(),
+                        membership_type: None,
+                        last_message_at: None,
+                        unread: false,
+                    }],
+                    hidden: false,
+                    hidden_channel_ids: Vec::new(),
+                    notifications: Default::default(),
+                    mentions: Default::default(),
+                });
+            });
+            install_globals(&app, UserInput::new(), cx);
+            open_link(
+                "https://teams.microsoft.com/l/channel/19%3Ach%40thread.tacv2/General?groupId=g&tenantId=t",
+                cx,
+            );
+            assert_eq!(
+                app.read(cx).selection,
+                Some(Selection::Channel(CHANNEL.into()))
+            );
+        });
+        assert_eq!(cx.opened_url(), None);
+        for link in [
+            "https://teams.microsoft.com/l/channel/19%3Ach%40thread.tacv2/tab%3A%3At1?label=Board",
+            "https://example.com/a",
+        ] {
+            cx.update(|cx| open_link(link, cx));
+            assert_eq!(cx.opened_url().as_deref(), Some(link));
+        }
+    }
 
     #[test]
     fn the_notice_names_the_host() {
