@@ -564,6 +564,26 @@ mod tests {
         }
     }
 
+    /// Texts Teams itself shows in Korean. A merge that takes another translation of ko.yml changes them.
+    #[test]
+    fn korean_keeps_the_wording_of_teams() {
+        let korean = &catalogs()["ko"];
+        for (key, teams) in [
+            ("sidebar.teams", "Teams"),
+            ("sidebar.mark_all_read", "모두 읽은 상태로 표시"),
+            ("settings.nav.appearance", "외관"),
+            ("settings.nav.devices", "장치"),
+            ("settings.account.density_compact", "좁게"),
+            ("composer.placeholder", "메시지를 입력하세요."),
+            ("calls.model.is_sharing", "%{name} 님이 공유 중"),
+            ("state.call.title_missed", "부재 중 전화"),
+            ("state.receipt.seen_by", "%{names} 님이 확인함"),
+            ("notify.sent_to", "%{name} 님에게 보냄"),
+        ] {
+            assert_eq!(korean.get(key).map(String::as_str), Some(teams), "{key}");
+        }
+    }
+
     #[test]
     fn shipped_languages_match_locale_files() {
         let mut files: Vec<_> = catalogs().into_keys().collect();
